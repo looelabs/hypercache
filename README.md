@@ -137,10 +137,11 @@ HyperCache is designed for both **AI Inference** and **Distributed AI Training**
 ### 1. Storage Drives: Raw Unformatted Block Devices (`NVMe` Recommended, `SATA SSD` Supported)
 * **Raw Drives Without a Filesystem**: For HyperCache's native Raw Block Striping mode (`storage_backing_mode = "raw_block"` or `"auto"`) to claim and stripe across local drives, the target drives **must be raw, unmounted block devices with no existing filesystem on them**.
   * HyperCache automatically inspects sector headers for existing filesystems (`ext4`, `XFS`, `Btrfs`, FAT, NTFS, swap), partition tables (GPT, MBR) and volume, RAID or encryption headers (LVM2, md RAID, LUKS, ZFS, Ceph BlueStore), and skips any such drive, any drive it can't read, and any mounted or in-use drive, to prevent accidental data loss. Any other drive must be blank: a drive that holds data HyperCache didn't write (for example one used by another raw block store) is refused with a warning and left untouched. Erase it with `blkdiscard`, run `hypercache prepare-drive /dev/disk/by-id/<name>` (shows the drive and asks for confirmation), or list it in `zero_devices_with_data` to have the daemon erase it once at start. HyperCache marks each drive it claims in its first 4 KiB (below `device_start_offset_bytes`), so it keeps using its own drives across restarts.
-  * To prepare a previously formatted drive for raw block striping, unmount it and wipe its filesystem signature:
+  * To prepare a drive that was used before, unmount it and run `prepare-drive`. It shows the drive (model, serial, size) and what it found on it, asks you to type the device name, then erases the whole drive and marks it. A blank drive is only marked. It refuses a drive that is mounted, in use or the root disk. `wipefs -a` alone is not enough: it removes only the signatures, so the old data stays and the drive is still refused.
     ```bash
-    sudo wipefs -a /dev/nvme1n1
+    sudo hypercache prepare-drive /dev/disk/by-id/nvme-<model>_<serial>
     ```
+  * `device_discovery_mode = "manual"` skips these checks and uses the drives in `block_devices` as given, so list only drives you want HyperCache to overwrite.
 * **NVMe SSDs vs. SATA SSDs**:
   * **PCIe Gen 4 / Gen 5 NVMe SSDs (Recommended)**: HyperCache is architected for multi-queue PCIe NVMe drives (`/dev/nvme*`), delivering up to **~7 GB/s per PCIe Gen 4 NVMe** and **~14 GB/s per PCIe Gen 5 NVMe** when striped across local drives.
   * **SATA SSDs (Supported at Lower Speeds)**: HyperCache can also discover and stripe across standard SATA SSDs (`/dev/sd*`). However, because SATA III is physically limited to a 6 Gbps interface (**~500-550 MB/s per drive**), SATA SSDs will not achieve NVMe-class throughput.
@@ -474,6 +475,7 @@ Every critical setting in `hypercache-agent.toml` and `hypercache-controller.tom
 | `device_discovery_mode` | -- | `"auto"` | `"auto"` (scan `/sys/class/block`) or `"manual"` (use `block_devices` list). |
 | `block_devices` | -- | `[]` | Explicit list of block devices when `device_discovery_mode = "manual"`. |
 | `exclude_root_device` | -- | `true` | Unconditionally exclude OS root drive (`/`) from the storage pool. |
+| `zero_devices_with_data` | -- | `[]` | Drives that auto discovery may erase once at start and claim although they hold data. `/dev/disk/by-id/` names only; kernel names such as `/dev/nvme0n1` are rejected, because they can change between boots. |
 | `chunk_size_bytes` | -- | `4194304` (4 MiB) | Stripe chunk size in bytes across RAM and NVMe tiers. |
 | `ram_cache_enabled` | `RAM_CACHE_ENABLED` | `false` | Enable Tier 1 Host RAM / CXL shared memory tier (`--ram`). |
 | `ram_cache_capacity_bytes` | `RAM_CAPACITY_BYTES` | `34359738368` (32 GiB) | Maximum Tier 1 RAM cache size (or 75% of `/dev/shm` if omitted). |
@@ -493,6 +495,7 @@ Every critical setting in `hypercache-agent.toml` and `hypercache-controller.tom
 | `reclaim_grace_secs` | -- | `30` | Seconds freed blocks are held before reuse, so readers holding an old layout never see another object's bytes. This also applies when a drive is full: a write waits up to this long for space freed by eviction, then fails. |
 | `reclaim_reserve_percent` | -- | `5` | Percent of each NVMe drive kept free ahead of need (0 = off, max 50). The least recently used clean, unpinned objects are evicted early, so writes to a full drive rarely wait for the grace period. |
 | `write_through_enabled` | -- | `false` | `false` = async Write-Back; `true` = synchronous Write-Through to S3/NFS. |
+| `staged_write_timeout_secs` | -- | `1800` | A staged write (a checkpoint being written) not committed within this many seconds of its last write is removed, files included. `0` = never. |
 | `peer_replication_factor` | -- | `1` | Set to `2` to enable $k=2$ peer checkpoint replication on `CommitWrite`. |
 | `controller_url` | `HYPERCACHE_CONTROLLER_URL`| `None` | URL of Central Controller (e.g. `"http://10.0.0.10:9120"`). |
 | `cluster_auth_token` | `HYPERCACHE_AUTH_TOKEN` | `None` | Shared secret Bearer token for Controller <-> Worker Agent security. Required for any non-loopback agent bind. |

@@ -28,6 +28,16 @@ With `device_start_offset_bytes` below 4096 there is no room for the marker, and
 signatures only, as before.
 
 ### Fixed
+- Python client: a checkpoint written with `fsspec.open(uri, "wb")` was still committed when the
+  `with` block raised part way, so write-back copied the truncated file over the good copy in the
+  backend. The fix in this release covered `fs.open()` only: `fsspec.open()` wraps the file in an
+  `OpenFile`, whose `__exit__` closes it without passing on the exception. `close()` now discards
+  the write when an exception is being raised that wasn't already being handled when the file was
+  opened (so an emergency save written inside an `except` block still commits). This also covers
+  `close()` in a `finally` block. `fsspec.open()` is what most libraries use to write checkpoints.
+- Python client: `read()` on a `hypercache://` file returned an `mmap` (reads of 1 MiB and up) or
+  a `bytearray`, not `bytes`, so `safetensors.torch.load(f.read())`, the README's own example,
+  failed with a `TypeError`. It now returns `bytes`. `readinto()` still reads without a copy.
 - Raw drive discovery took the parent disk of `loop1` to be `loop`, and of `dm-1` to be `dm-`, so
   one mounted loop or device-mapper device excluded all of them. Only `sd`, `vd`, `xvd` and `hd`
   names have their partition number appended directly; other names end a partition in `p<N>`.

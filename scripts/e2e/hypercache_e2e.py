@@ -1000,6 +1000,7 @@ def scenario_s3(ctx: Ctx, rep: Report, endpoint: str, access: str, secret: str, 
     def failed_fsspec_write_keeps_the_good_copy():
         # A checkpoint write that raises part way (e.g. a crashed torch.save) must not be committed,
         # or write-back would copy the truncated file over the good one in S3.
+        import fsspec
         from hypercache.fsspec_fs import HyperCacheFileSystem
 
         good = random_bytes(6 * MIB + 5)
@@ -1007,17 +1008,28 @@ def scenario_s3(ctx: Ctx, rep: Report, endpoint: str, access: str, secret: str, 
         uri = f"s3://{bucket}/{k}"
         s3.put_object(Bucket=bucket, Key=k, Body=good)
         fs = HyperCacheFileSystem(socket_path=node.socket_path, prefer_gds=False)
-        try:
-            with fs.open(uri, "wb") as f:
-                f.write(random_bytes(5 * MIB))  # one 4 MiB chunk is already staged on the device
-                raise RuntimeError("simulated crash mid-save")
-        except RuntimeError:
-            pass
-        res = node.client().locate(uri, auto_ingest=False)
-        expect(not res.is_hit and res.sync_status is None, f"a write that raised is still cached ({res.status} {res.sync_status})")
-        time.sleep(3)  # longer than a write-back would take, had the partial write been committed
-        expect(s3.get_object(Bucket=bucket, Key=k)["Body"].read() == good, "a failed write replaced the S3 object")
-        expect(node.client().get_write_status(uri)["status"] != "STAGED", "the failed write is still staged")
+        # fs.open() returns the file itself; fsspec.open() wraps it in an OpenFile whose __exit__
+        # calls a plain close(), without the exception. fsspec.open() needs a hypercache:// URI
+        # (it hands s3:// to s3fs); hypercache://s3/<bucket>/<key> is the same S3 object.
+        hc_uri = f"hypercache://s3/{bucket}/{k}"
+        openers = [
+            ("fs.open", uri, lambda: fs.open(uri, "wb")),
+            ("fsspec.open", hc_uri,
+             lambda: fsspec.open(hc_uri, "wb", socket_path=node.socket_path, prefer_gds=False)),
+        ]
+        for how, written, opener in openers:
+            try:
+                with opener() as f:
+                    f.write(random_bytes(5 * MIB))  # one 4 MiB chunk is already staged on the device
+                    raise RuntimeError("simulated crash mid-save")
+            except RuntimeError:
+                pass
+            res = node.client().locate(written, auto_ingest=False)
+            expect(not res.is_hit and res.sync_status is None,
+                   f"{how}: a write that raised is still cached ({res.status} {res.sync_status})")
+            time.sleep(3)  # longer than a write-back would take, had the partial write been committed
+            expect(s3.get_object(Bucket=bucket, Key=k)["Body"].read() == good, f"{how}: a failed write replaced the S3 object")
+            expect(node.client().get_write_status(written)["status"] != "STAGED", f"{how}: the failed write is still staged")
         node.cli("preload", uri)
         expect(sha256(node.read_object(uri)) == sha256(good), "after a failed write, reads differ from the S3 copy")
 
