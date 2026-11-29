@@ -231,6 +231,9 @@ rm -rf "$WORK/meta"
 truncate -s 256M "$WORK/auto.img"
 LOOP2=$(losetup -f --show "$WORK/auto.img") || { fail "attach second loop device"; exit 1; }
 L2=${LOOP2#/dev/}
+# A loop device takes the rotational flag of the disk under its backing file, and auto discovery
+# skips rotational drives; some CI runners have a rotational disk
+echo 0 > "/sys/block/$L2/queue/rotational"
 auto_cfg() { # file [extra toml line]
     cat > "$1" <<EOF
 storage_backing_mode = "raw_block"

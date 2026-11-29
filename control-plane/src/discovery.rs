@@ -346,7 +346,14 @@ impl DeviceDetector {
                 // Check rotational flag if present (allow virtual disks regardless)
                 let is_rotational = Self::check_rotational(&dev_sys_path);
                 if is_rotational && !is_virtual {
-                    continue; // Skip spinning HDDs
+                    // Skip spinning HDDs. Say so: a loop device on a rotational disk, or an SSD
+                    // behind a controller that reports it as rotational, would otherwise vanish.
+                    info!(
+                        "Excluding device {}: the kernel reports it as rotational (a hard disk; {}/queue/rotational = 1)",
+                        dev_path,
+                        dev_sys_path.display()
+                    );
+                    continue;
                 }
 
                 // 3. Ownership: a drive with HyperCache's marker is ours. Any other drive must be

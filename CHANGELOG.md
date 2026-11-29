@@ -28,6 +28,10 @@ With `device_start_offset_bytes` below 4096 there is no room for the marker, and
 signatures only, as before.
 
 ### Fixed
+- Auto discovery skipped drives the kernel reports as rotational without saying so, so an SSD
+  behind a controller that reports it as rotational, or a loop device on a hard disk, just didn't
+  appear. It now logs "Excluding device ...: the kernel reports it as rotational", also in
+  `hypercache inspect`.
 - Python client: a checkpoint written with `fsspec.open(uri, "wb")` was still committed when the
   `with` block raised part way, so write-back copied the truncated file over the good copy in the
   backend. The fix in this release covered `fs.open()` only: `fsspec.open()` wraps the file in an
