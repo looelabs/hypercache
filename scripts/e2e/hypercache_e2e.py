@@ -671,6 +671,45 @@ def scenario_ram_tier(ctx: Ctx, rep: Report) -> None:
 
     rep.check("staged RAM writes count toward ram_cache_capacity_bytes", staged_writes_respect_cap)
 
+    def write_uncommitted(name: str):
+        """Stage a checkpoint and write every chunk, but never commit: a writer that died."""
+        st = node.client().stage_write(f"hypercache://checkpoints/{name}", 4 * MIB, tier="ram")
+        expect(st.is_staged, f"stage_write failed: {st.status} {st.error_message}")
+        for c in st.chunk_layout:
+            with open(c.device, "r+b") as f:
+                f.write(b"\x5a" * c.length)
+        return f"hypercache://checkpoints/{name}", [c.device for c in st.chunk_layout]
+
+    def staged_never_served_and_dropped_on_restart():
+        uri, files = write_uncommitted("e2e-uncommitted.pt")
+        for auto in (False, True):
+            res = node.client().locate(uri, auto_ingest=auto)
+            expect(not res.is_hit and not res.chunk_layout, f"a staged object was served: {res.status}")
+            expect(res.sync_status == "STAGED", f"locate did not report STAGED: {res.sync_status}")
+        node.stop(signal.SIGINT)
+        node.start()
+        res = node.client().locate(uri, auto_ingest=False)
+        expect(not res.is_hit and res.sync_status is None, f"staged write survived a restart: {res.sync_status}")
+        expect(not any(os.path.exists(f) for f in files), "the staged write's files survived a restart")
+
+    rep.check("uncommitted staged writes are never served and are dropped on restart",
+              staged_never_served_and_dropped_on_restart)
+
+    def staged_expires_while_running():
+        node.stop(signal.SIGINT)
+        node.config["staged_write_timeout_secs"] = 2
+        node.start()
+        uri, files = write_uncommitted("e2e-expires.pt")
+        wait_until(lambda: not any(os.path.exists(f) for f in files), 15, "staged write expiry")
+        res = node.client().locate(uri, auto_ingest=False)
+        expect(res.sync_status is None, f"expired staged write is still listed: {res.sync_status}")
+        # Its RAM reservation is returned: the whole cap fits again
+        fill = ctx.nfs_file("ram/after_expiry.bin", random_bytes(cap))
+        res = node.client().preload(fill, tier="ram")
+        expect(res.is_hit, f"the expired write's RAM space was not returned: {res.error_message}")
+
+    rep.check("an uncommitted staged write is removed after staged_write_timeout_secs", staged_expires_while_running)
+
     node.stop(signal.SIGINT)
 
 
@@ -957,6 +996,40 @@ def scenario_s3(ctx: Ctx, rep: Report, endpoint: str, access: str, secret: str, 
         expect(s3.get_object(Bucket=bucket, Key=k)["Body"].read() == payload, "S3 object differs after write-back")
 
     rep.check("write-back to S3 reaches SYNCED_BACKEND", write_back_s3)
+
+    def failed_fsspec_write_keeps_the_good_copy():
+        # A checkpoint write that raises part way (e.g. a crashed torch.save) must not be committed,
+        # or write-back would copy the truncated file over the good one in S3.
+        from hypercache.fsspec_fs import HyperCacheFileSystem
+
+        good = random_bytes(6 * MIB + 5)
+        k = f"e2e-{run}/ckpt/crash.pt"
+        uri = f"s3://{bucket}/{k}"
+        s3.put_object(Bucket=bucket, Key=k, Body=good)
+        fs = HyperCacheFileSystem(socket_path=node.socket_path, prefer_gds=False)
+        try:
+            with fs.open(uri, "wb") as f:
+                f.write(random_bytes(5 * MIB))  # one 4 MiB chunk is already staged on the device
+                raise RuntimeError("simulated crash mid-save")
+        except RuntimeError:
+            pass
+        res = node.client().locate(uri, auto_ingest=False)
+        expect(not res.is_hit and res.sync_status is None, f"a write that raised is still cached ({res.status} {res.sync_status})")
+        time.sleep(3)  # longer than a write-back would take, had the partial write been committed
+        expect(s3.get_object(Bucket=bucket, Key=k)["Body"].read() == good, "a failed write replaced the S3 object")
+        expect(node.client().get_write_status(uri)["status"] != "STAGED", "the failed write is still staged")
+        node.cli("preload", uri)
+        expect(sha256(node.read_object(uri)) == sha256(good), "after a failed write, reads differ from the S3 copy")
+
+        # And a write that completes still commits and reaches S3
+        fresh = random_bytes(5 * MIB + 9)
+        with fs.open(uri, "wb") as f:
+            f.write(fresh)
+        wait_until(lambda: node.client().get_write_status(uri)["status"] == "SYNCED_BACKEND", 60, "S3 write-back")
+        expect(s3.get_object(Bucket=bucket, Key=k)["Body"].read() == fresh, "S3 object differs after the good write")
+
+    rep.check("a checkpoint write that raises is discarded, and S3 keeps the good copy",
+              failed_fsspec_write_keeps_the_good_copy)
 
     node.stop()
 
