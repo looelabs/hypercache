@@ -18,7 +18,8 @@
         "y": 0
       },
       "id": 100,
-      "title": " Real-Time Storage Hardware Performance",
+      "panels": [],
+      "title": "Cache Overview",
       "type": "row"
     },
     {
@@ -26,6 +27,7 @@
         "type": "prometheus",
         "uid": "hypercache-prometheus"
       },
+      "description": "Share of locates in the last 5 minutes answered from the cache.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -36,22 +38,27 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "red",
                 "value": null
               },
               {
                 "color": "yellow",
-                "value": 1000
+                "value": 0.5
+              },
+              {
+                "color": "green",
+                "value": 0.8
               }
             ]
           },
-          "unit": "µs"
+          "unit": "percentunit",
+          "decimals": 1
         },
         "overrides": []
       },
       "gridPos": {
         "h": 4,
-        "w": 5,
+        "w": 3,
         "x": 0,
         "y": 1
       },
@@ -70,20 +77,17 @@
         },
         "textMode": "auto"
       },
-      "pluginVersion": "10.4.1",
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "hypercache-prometheus"
           },
-          "expr": "hypercache_local_metadata_latency_us",
-          "format": "time_series",
-          "instant": false,
+          "expr": "sum(rate(hypercache_cache_hits_total{instance=~\"$instance\"}[5m])) / (sum(rate(hypercache_cache_hits_total{instance=~\"$instance\"}[5m])) + sum(rate(hypercache_cache_misses_total{instance=~\"$instance\"}[5m])))",
           "refId": "A"
         }
       ],
-      "title": " Moka Metadata Latency",
+      "title": "Hit Ratio (5m)",
       "type": "stat"
     },
     {
@@ -91,6 +95,7 @@
         "type": "prometheus",
         "uid": "hypercache-prometheus"
       },
+      "description": "Object bytes handed to readers on cache hits, per second (the size of each object hit, not bytes read by the client).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -101,19 +106,19 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "green",
                 "value": null
               }
             ]
           },
-          "unit": "µs"
+          "unit": "Bps"
         },
         "overrides": []
       },
       "gridPos": {
         "h": 4,
-        "w": 5,
-        "x": 5,
+        "w": 4,
+        "x": 3,
         "y": 1
       },
       "id": 2,
@@ -131,472 +136,18 @@
         },
         "textMode": "auto"
       },
-      "pluginVersion": "10.4.1",
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "hypercache-prometheus"
           },
-          "expr": "hypercache_remote_metadata_latency_us",
-          "format": "time_series",
-          "instant": false,
+          "expr": "sum(rate(hypercache_bytes_served_total{instance=~\"$instance\"}[5m]))",
           "refId": "A"
         }
       ],
-      "title": " Remote S3 Metadata Latency",
+      "title": "Served from Cache",
       "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "hypercache-prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "µs"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 10,
-        "y": 1
-      },
-      "id": 3,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "pluginVersion": "10.4.1",
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "hypercache-prometheus"
-          },
-          "expr": "hypercache_local_ttfb_us",
-          "format": "time_series",
-          "instant": false,
-          "refId": "A"
-        }
-      ],
-      "title": " Local SSD TTFB",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "hypercache-prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "percent"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 14,
-        "y": 1
-      },
-      "id": 4,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "pluginVersion": "10.4.1",
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "hypercache-prometheus"
-          },
-          "expr": "hypercache_hit_ratio_percent",
-          "format": "time_series",
-          "instant": false,
-          "refId": "A"
-        }
-      ],
-      "title": " Cache Hit Ratio",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "hypercache-prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          },
-          "unit": "MBs"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 1
-      },
-      "id": 5,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "pluginVersion": "10.4.1",
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "hypercache-prometheus"
-          },
-          "expr": "hypercache_bandwidth_mbps",
-          "format": "time_series",
-          "instant": false,
-          "refId": "A"
-        }
-      ],
-      "title": " Read Throughput (Striped SSDs)",
-      "type": "stat"
-    },
-    {
-      "collapsed": false,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 5
-      },
-      "id": 101,
-      "title": " Cloud Cost Savings & Cluster ROI",
-      "type": "row"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "hypercache-prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "currencyUSD"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 6
-      },
-      "id": 6,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "pluginVersion": "10.4.1",
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "hypercache-prometheus"
-          },
-          "expr": "hypercache_estimated_cost_savings_dollars",
-          "format": "time_series",
-          "instant": false,
-          "refId": "A"
-        }
-      ],
-      "title": " S3 Egress Dollars Saved ($0.09/GB)",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "hypercache-prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          },
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 6
-      },
-      "id": 7,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "pluginVersion": "10.4.1",
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "hypercache-prometheus"
-          },
-          "expr": "hypercache_s3_egress_bytes_saved_total",
-          "format": "time_series",
-          "instant": false,
-          "refId": "A"
-        }
-      ],
-      "title": " S3 Egress Bandwidth Saved",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "hypercache-prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "yellow",
-                "value": null
-              }
-            ]
-          },
-          "unit": "s"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 6
-      },
-      "id": 8,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "pluginVersion": "10.4.1",
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "hypercache-prometheus"
-          },
-          "expr": "hypercache_gpu_idle_time_saved_seconds",
-          "format": "time_series",
-          "instant": false,
-          "refId": "A"
-        }
-      ],
-      "title": " GPU Wait Time Saved",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "hypercache-prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "purple",
-                "value": null
-              }
-            ]
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 6
-      },
-      "id": 9,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "textMode": "auto"
-      },
-      "pluginVersion": "10.4.1",
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "hypercache-prometheus"
-          },
-          "expr": "hypercache_active_devices_count",
-          "format": "time_series",
-          "instant": false,
-          "refId": "A"
-        }
-      ],
-      "title": " Active Striped Drives in Pool",
-      "type": "stat"
-    },
-    {
-      "collapsed": false,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 10
-      },
-      "id": 102,
-      "title": " Storage Capacity & Moka W-TinyLFU Lifecycle",
-      "type": "row"
     },
     {
       "datasource": {
@@ -634,9 +185,9 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 11
+        "w": 3,
+        "x": 7,
+        "y": 1
       },
       "id": 10,
       "options": {
@@ -666,7 +217,7 @@
           "refId": "A"
         }
       ],
-      "title": " Storage Capacity Utilization",
+      "title": "Storage Utilization",
       "type": "bargauge"
     },
     {
@@ -695,9 +246,9 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 11
+        "w": 3,
+        "x": 10,
+        "y": 1
       },
       "id": 11,
       "options": {
@@ -727,7 +278,7 @@
           "refId": "A"
         }
       ],
-      "title": " Local Storage Used on SSDs",
+      "title": "Cached Bytes",
       "type": "stat"
     },
     {
@@ -756,9 +307,9 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 11
+        "w": 3,
+        "x": 13,
+        "y": 1
       },
       "id": 12,
       "options": {
@@ -788,7 +339,7 @@
           "refId": "A"
         }
       ],
-      "title": " Active Models Cached in Moka",
+      "title": "Cached Objects",
       "type": "stat"
     },
     {
@@ -806,7 +357,7 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "orange",
+                "color": "purple",
                 "value": null
               }
             ]
@@ -817,11 +368,11 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 11
+        "w": 2,
+        "x": 16,
+        "y": 1
       },
-      "id": 13,
+      "id": 9,
       "options": {
         "colorMode": "value",
         "graphMode": "none",
@@ -843,47 +394,162 @@
             "type": "prometheus",
             "uid": "hypercache-prometheus"
           },
-          "expr": "hypercache_evictions_total",
+          "expr": "hypercache_active_devices_count",
           "format": "time_series",
           "instant": false,
           "refId": "A"
         }
       ],
-      "title": " W-TinyLFU Evictions Reclaimed",
+      "title": "Cache Drives",
       "type": "stat"
-    },
-    {
-      "collapsed": false,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 15
-      },
-      "id": 103,
-      "title": " Throughput & Latency Time Series",
-      "type": "row"
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "hypercache-prometheus"
       },
+      "description": "Version of the HyperCache daemon on each node.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "id": 6,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "hypercache_build_info{instance=~\"$instance\"}",
+          "refId": "A",
+          "legendFormat": "{{version}}",
+          "instant": true
+        }
+      ],
+      "title": "Version",
+      "type": "stat",
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 18,
+        "y": 1
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Time since the daemon started.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "id": 7,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "time() - max(hypercache_start_time_seconds{instance=~\"$instance\"})",
+          "refId": "A"
+        }
+      ],
+      "title": "Uptime",
+      "type": "stat",
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 21,
+        "y": 1
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Locates answered from the cache, misses, and objects fetched from the backend into the cache.",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
-            "axisLabel": "Throughput (MB/s)",
             "drawStyle": "line",
-            "fillOpacity": 20,
-            "lineInterpolation": "smooth",
-            "lineWidth": 3,
-            "pointSize": 5,
-            "showPoints": "always"
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
           },
-          "unit": "MBs"
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ops"
         },
         "overrides": []
       },
@@ -891,14 +557,18 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 16
+        "y": 5
       },
-      "id": 14,
+      "id": 3,
       "options": {
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
         }
       },
       "targets": [
@@ -907,12 +577,30 @@
             "type": "prometheus",
             "uid": "hypercache-prometheus"
           },
-          "expr": "hypercache_bandwidth_mbps",
-          "legendFormat": "HyperCache Striped SSDs",
-          "refId": "A"
+          "expr": "sum(rate(hypercache_cache_hits_total{instance=~\"$instance\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "hits"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum(rate(hypercache_cache_misses_total{instance=~\"$instance\"}[5m]))",
+          "refId": "B",
+          "legendFormat": "misses"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum(rate(hypercache_ingestions_total{instance=~\"$instance\"}[5m]))",
+          "refId": "C",
+          "legendFormat": "ingests"
         }
       ],
-      "title": "Throughput: Striped SSD Direct DMA vs S3 Baseline",
+      "title": "Hits, Misses and Ingests per Second",
       "type": "timeseries"
     },
     {
@@ -920,18 +608,28 @@
         "type": "prometheus",
         "uid": "hypercache-prometheus"
       },
+      "description": "Objects leaving the cache: capacity (metadata cache full), space (drive space reclaimed), explicit (evict), replaced (overwritten), expired (staged write never committed).",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
-            "axisLabel": "Latency (Microseconds)",
-            "drawStyle": "bars",
-            "fillOpacity": 40,
-            "lineWidth": 1
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
           },
-          "unit": "µs"
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ops"
         },
         "overrides": []
       },
@@ -939,14 +637,18 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 16
+        "y": 5
       },
-      "id": 15,
+      "id": 5,
       "options": {
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
         }
       },
       "targets": [
@@ -955,22 +657,2037 @@
             "type": "prometheus",
             "uid": "hypercache-prometheus"
           },
-          "expr": "hypercache_local_metadata_latency_us",
-          "legendFormat": "Moka In-Process UDS (< 1 µs)",
+          "expr": "sum by (reason) (rate(hypercache_removed_objects_total{instance=~\"$instance\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{reason}}"
+        }
+      ],
+      "title": "Removals per Second by Reason",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "id": 106,
+      "panels": [],
+      "title": "Write-Back & Checkpoints",
+      "type": "row",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 13
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "How long ago the oldest object that has not reached the backend yet was written. It grows while uploads are failing or backed up.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 300
+              },
+              {
+                "color": "red",
+                "value": 1800
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "id": 30,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "max(hypercache_pending_upload_oldest_seconds{instance=~\"$instance\"})",
           "refId": "A"
+        }
+      ],
+      "title": "Oldest Write Not in Backend",
+      "type": "stat",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 14
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Objects whose last upload to the backend failed. They stay cached and protected from eviction, and are retried on the next daemon start; until then the backend does not have them.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "id": 31,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum(hypercache_cached_objects_by_state{state=\"sync_failed\",instance=~\"$instance\"})",
+          "refId": "A"
+        }
+      ],
+      "title": "Objects Failed to Upload",
+      "type": "stat",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 14
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Bytes written to the cache that have not reached the backend yet (queued, uploading or failed). They cannot be evicted.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "id": 32,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum(hypercache_pending_upload_bytes{instance=~\"$instance\"})",
+          "refId": "A"
+        }
+      ],
+      "title": "Bytes Not in Backend",
+      "type": "stat",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 14
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Uploads to the backend that failed in the last hour, retries included.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "none",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "id": 33,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum(increase(hypercache_backend_uploads_total{result=\"failed\",instance=~\"$instance\"}[1h]))",
+          "refId": "A"
+        }
+      ],
+      "title": "Upload Failures (1h)",
+      "type": "stat",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 14
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Staged writes not committed yet, committed writes queued for upload, uploads in progress, and failed uploads.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 25,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 34,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (state) (hypercache_cached_bytes_by_state{state=~\"staged|committed|syncing_backend|sync_failed\",instance=~\"$instance\"})",
+          "refId": "A",
+          "legendFormat": "{{state}}"
+        }
+      ],
+      "title": "Bytes Not Yet in Backend, by State",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Bytes per second uploaded to the authoritative backend, successful and failed.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "Bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 35,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (backend, result) (rate(hypercache_backend_upload_bytes_total{instance=~\"$instance\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{backend}} {{result}}"
+        }
+      ],
+      "title": "Upload Throughput by Backend",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Time to upload one object to the backend, successful uploads only.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "id": 36,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le, backend) (rate(hypercache_backend_upload_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "refId": "A",
+          "legendFormat": "p50 {{backend}}"
         },
         {
           "datasource": {
             "type": "prometheus",
             "uid": "hypercache-prometheus"
           },
-          "expr": "hypercache_remote_metadata_latency_us",
-          "legendFormat": "Remote S3 Handshake (~37 ms)",
-          "refId": "B"
+          "expr": "histogram_quantile(0.99, sum by (le, backend) (rate(hypercache_backend_upload_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "refId": "B",
+          "legendFormat": "p99 {{backend}}"
         }
       ],
-      "title": "Metadata Handshake: Moka In-Memory vs Remote S3",
+      "title": "Upload Duration (p50 / p99)",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Uploads to the backend per second, write-back and write-through, by result.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 37,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (backend, result) (rate(hypercache_backend_uploads_total{instance=~\"$instance\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{backend}} {{result}}"
+        }
+      ],
+      "title": "Uploads per Second by Result",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 26
+      }
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "id": 105,
+      "panels": [],
+      "title": "Lookup Latency & Hit Tiers",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Time the daemon takes to answer a locate, from its own histogram: hits answered from the cache, misses, and misses it ingested before answering.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 35
+      },
+      "id": 25,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le, result) (rate(hypercache_locate_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "refId": "A",
+          "legendFormat": "p50 {{result}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le, result) (rate(hypercache_locate_duration_seconds_bucket{instance=~\"$instance\"}[5m])))",
+          "refId": "B",
+          "legendFormat": "p99 {{result}}"
+        }
+      ],
+      "title": "Locate Latency by Result (p50 / p99)",
       "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Hits per second by the tier the object is on: RAM, NVMe, or split across both.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 35
+      },
+      "id": 26,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (tier) (rate(hypercache_cache_hits_by_tier_total{instance=~\"$instance\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{tier}}"
+        }
+      ],
+      "title": "Cache Hits by Tier",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "id": 107,
+      "panels": [],
+      "title": "Space & Reclaim",
+      "type": "row",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 43
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Free: can be allocated now. Reclaiming: freed, but still in the grace period that protects readers holding the old layout. Reserve: kept free ahead of need. When free space reaches 0, writes evict and may wait.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 40,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (device) (hypercache_device_free_bytes{instance=~\"$instance\"})",
+          "refId": "A",
+          "legendFormat": "free {{device}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (device) (hypercache_device_reclaiming_bytes{instance=~\"$instance\"})",
+          "refId": "B",
+          "legendFormat": "reclaiming {{device}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (device) (hypercache_device_reserve_bytes{instance=~\"$instance\"})",
+          "refId": "C",
+          "legendFormat": "reserve {{device}}"
+        }
+      ],
+      "title": "Space per Device",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 44
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "What the cache holds: clean (fetched from the backend), local_only (KV cache), synced_backend (checkpoints in the backend), pending uploads, and pinned bytes (never evicted).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 41,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (state) (hypercache_cached_bytes_by_state{instance=~\"$instance\"})",
+          "refId": "A",
+          "legendFormat": "{{state}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum(hypercache_pinned_bytes{instance=~\"$instance\"})",
+          "refId": "B",
+          "legendFormat": "pinned"
+        }
+      ],
+      "title": "Cached Bytes by State",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 44
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Writes per second that had to wait for freed space to finish its reclaim grace period. Raise reclaim_reserve_percent if this is not 0.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 42,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (device) (rate(hypercache_allocation_waits_total{instance=~\"$instance\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{device}}"
+        }
+      ],
+      "title": "Writes Waiting for Space",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 0,
+        "y": 52
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Seconds per second writes spent waiting for freed space (1 = one write always waiting).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "none",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 43,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (device) (rate(hypercache_allocation_wait_seconds_total{instance=~\"$instance\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{device}}"
+        }
+      ],
+      "title": "Time Spent Waiting for Space",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 8,
+        "y": 52
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Writes that failed in the last hour because the device had no space, even after evicting and waiting (everything left is pinned or not yet uploaded).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "none",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "id": 44,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum(increase(hypercache_allocation_failures_total{instance=~\"$instance\"}[1h]))",
+          "refId": "A"
+        }
+      ],
+      "title": "Writes Failed for Space (1h)",
+      "type": "stat",
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 16,
+        "y": 52
+      }
+    },
+    {
+      "collapsed": false,
+      "id": 108,
+      "panels": [],
+      "title": "Drive I/O (Kernel)",
+      "type": "row",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 57
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Bytes per second read from and written to each NVMe drive under the cache, from the kernel's counters. Includes client reads, which bypass the daemon, and every other process using the drive.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "Bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 50,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (rate(hypercache_drive_io_read_bytes_total{instance=~\"$instance\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "read {{disk}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (rate(hypercache_drive_io_write_bytes_total{instance=~\"$instance\"}[1m]))",
+          "refId": "B",
+          "legendFormat": "write {{disk}}"
+        }
+      ],
+      "title": "Drive Throughput",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 58
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Reads and writes completed per second on each drive.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "iops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 51,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (rate(hypercache_drive_io_reads_total{instance=~\"$instance\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "read {{disk}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (rate(hypercache_drive_io_writes_total{instance=~\"$instance\"}[1m]))",
+          "refId": "B",
+          "legendFormat": "write {{disk}}"
+        }
+      ],
+      "title": "Drive IOPS",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 58
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Average time per read and per write, queueing included, over the last minute.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 52,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (rate(hypercache_drive_io_read_time_seconds_total{instance=~\"$instance\"}[1m])) / sum by (disk) (rate(hypercache_drive_io_reads_total{instance=~\"$instance\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "read {{disk}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (rate(hypercache_drive_io_write_time_seconds_total{instance=~\"$instance\"}[1m])) / sum by (disk) (rate(hypercache_drive_io_writes_total{instance=~\"$instance\"}[1m]))",
+          "refId": "B",
+          "legendFormat": "write {{disk}}"
+        }
+      ],
+      "title": "Average I/O Latency",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 66
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Share of time each drive had at least one I/O in flight. NVMe drives serve many I/Os at once, so 100% does not mean saturated; watch latency and queue depth with it.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 53,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (rate(hypercache_drive_io_busy_seconds_total{instance=~\"$instance\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "{{disk}}"
+        }
+      ],
+      "title": "Drive Utilization",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 66
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Average number of I/Os in flight on each drive.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "none",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "id": 54,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (rate(hypercache_drive_io_queue_seconds_total{instance=~\"$instance\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "{{disk}}"
+        }
+      ],
+      "title": "Average Queue Depth",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 66
+      }
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 74
+      },
+      "id": 104,
+      "panels": [],
+      "title": "Drive Wear & Health",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Bytes HyperCache wrote to the cache per second, by who wrote them: ingest (fetched from the backend), checkpoint (client writes with write-back), kv_cache (LMCache blocks) and replica. Checkpoint and KV writes are counted when they commit.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "Bps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 75
+      },
+      "id": 16,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (source) (rate(hypercache_bytes_written_total{instance=~\"$instance\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{source}}"
+        }
+      ],
+      "title": "Bytes Written by Source",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "HyperCache's writes to each NVMe drive, next to the host writes the drive itself reports (SMART). The gap is other writers on the drive, metadata, and anything HyperCache does not count, such as staged writes that were discarded.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "Bps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 75
+      },
+      "id": 17,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (rate(hypercache_bytes_written_total{tier=\"nvme\",disk!=\"\",instance=~\"$instance\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "HyperCache {{disk}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (rate(hypercache_drive_data_written_bytes_total{instance=~\"$instance\"}[5m]))",
+          "refId": "B",
+          "legendFormat": "Drive-reported {{disk}}"
+        }
+      ],
+      "title": "Writes per Drive: HyperCache vs Drive-Reported",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Share of bytes evicted for space in the last hour that were written to the cache and never read. A high share means writes that only wore the drive; landing such data in RAM first would save those NAND writes. Objects restored after a restart have no read history and are left out.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.3
+              },
+              {
+                "color": "red",
+                "value": 0.6
+              }
+            ]
+          },
+          "unit": "percentunit",
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 83
+      },
+      "id": 18,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum(increase(hypercache_removed_bytes_total{reason=~\"capacity|space\",read_after_write=\"no\",instance=~\"$instance\"}[1h])) / sum(increase(hypercache_removed_bytes_total{reason=~\"capacity|space\",read_after_write=~\"yes|no\",instance=~\"$instance\"}[1h]))",
+          "refId": "A"
+        }
+      ],
+      "title": "Evicted Bytes Never Read (1h)",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Bytes the drive reports written by the host, divided by the bytes HyperCache wrote to it, over the last hour. Close to 1 on a drive only HyperCache uses. NAND-level amplification inside the drive is not visible here.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1.5
+              },
+              {
+                "color": "red",
+                "value": 3
+              }
+            ]
+          },
+          "unit": "none",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 83
+      },
+      "id": 19,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (increase(hypercache_drive_data_written_bytes_total{instance=~\"$instance\"}[1h])) / sum by (disk) (increase(hypercache_bytes_written_total{tier=\"nvme\",disk!=\"\",instance=~\"$instance\"}[1h]))",
+          "refId": "A",
+          "legendFormat": "{{disk}}"
+        }
+      ],
+      "title": "Write Amplification Seen by the Drive (1h)",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Full drive writes in the last 24 hours, as the drive reports them (all writers). Compare with the drive's rated DWPD: 1 for most read-intensive enterprise TLC, 3 for mixed use.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "none",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 83
+      },
+      "id": 20,
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "sum by (disk) (increase(hypercache_drive_data_written_bytes_total{instance=~\"$instance\"}[1d])) / max by (disk) (hypercache_drive_capacity_bytes{instance=~\"$instance\"})",
+          "refId": "A",
+          "legendFormat": "{{disk}}"
+        }
+      ],
+      "title": "Drive Writes per Day (DWPD)",
+      "type": "bargauge"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "The drive's own estimate of its rated endurance used (NVMe percentage used). It can pass 100%.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 80
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          },
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 83
+      },
+      "id": 21,
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "hypercache_drive_percentage_used{instance=~\"$instance\"}",
+          "refId": "A",
+          "legendFormat": "{{disk}}"
+        }
+      ],
+      "title": "Rated Life Used",
+      "type": "bargauge"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Composite temperature each drive reports. Most NVMe drives start to throttle around 70-80 C.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 65
+              },
+              {
+                "color": "red",
+                "value": 75
+              }
+            ]
+          },
+          "unit": "celsius"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 88
+      },
+      "id": 22,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "hypercache_drive_temperature_celsius{instance=~\"$instance\"}",
+          "refId": "A",
+          "legendFormat": "{{disk}}"
+        }
+      ],
+      "title": "Drive Temperature",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Spare capacity left on each drive. The drive warns when it falls below its own threshold (often 5-10%).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 10
+              },
+              {
+                "color": "green",
+                "value": 20
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 88
+      },
+      "id": 23,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "hypercache_drive_available_spare_percent{instance=~\"$instance\"}",
+          "refId": "A",
+          "legendFormat": "{{disk}}"
+        }
+      ],
+      "title": "Available Spare",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "hypercache-prometheus"
+      },
+      "description": "Unrecovered media errors and NVMe critical warning bits (should both be 0), and whether HyperCache could read each drive's SMART (1 = yes; reading it needs root or CAP_SYS_ADMIN).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 88
+      },
+      "id": 24,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "hypercache_drive_media_errors_total{instance=~\"$instance\"}",
+          "refId": "A",
+          "legendFormat": "errors {{disk}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "hypercache_drive_critical_warning{instance=~\"$instance\"}",
+          "refId": "B",
+          "legendFormat": "warning {{disk}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hypercache-prometheus"
+          },
+          "expr": "hypercache_drive_health_up{instance=~\"$instance\"}",
+          "refId": "C",
+          "legendFormat": "read ok {{disk}}"
+        }
+      ],
+      "title": "Media Errors, Critical Warnings, SMART Read",
+      "type": "stat"
     }
   ],
   "refresh": "1s",
@@ -1021,8 +2738,8 @@
   },
   "timepicker": {},
   "timezone": "browser",
-  "title": "HyperCache Storage & ROI Analytics",
+  "title": "HyperCache Overview",
   "uid": "hypercache-overview",
-  "version": 8,
+  "version": 11,
   "weekStart": ""
 }

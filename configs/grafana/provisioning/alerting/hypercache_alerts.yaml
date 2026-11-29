@@ -1,0 +1,320 @@
+# Grafana alert rules for HyperCache, loaded by Grafana's provisioning with the dashboard.
+# They show in Alerting > Alert rules. To be notified, add a contact point (email, Slack, PagerDuty,
+# ...) in Alerting > Contact points and set it on the default notification policy.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: HyperCache
+    folder: HyperCache
+    interval: 1m
+    rules:
+      - uid: hypercache-daemon-down
+        title: "HyperCache daemon down"
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: hypercache-prometheus
+            model:
+              refId: A
+              expr: "up{job=~\".*hypercache.*\"}"
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: lt
+                    params: [1]
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus can't scrape the HyperCache daemon on {{ $labels.instance }}."
+          description: "The daemon is stopped or its metrics port is unreachable. Clients on this node fall back to the backend or fail."
+      - uid: hypercache-upload-failed
+        title: "Checkpoint upload to the backend failed"
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: hypercache-prometheus
+            model:
+              refId: A
+              expr: "sum by (instance) (hypercache_cached_objects_by_state{state=\"sync_failed\"})"
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $values.A.Value }} object(s) on {{ $labels.instance }} failed to upload to the backend."
+          description: "The backend does not have these objects. They stay cached and protected from eviction, and are retried on the next daemon start. Check the daemon log for the error."
+      - uid: hypercache-upload-backlog
+        title: "Writes waiting a long time for the backend"
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: hypercache-prometheus
+            model:
+              refId: A
+              expr: "max by (instance) (hypercache_pending_upload_oldest_seconds)"
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [1800]
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The oldest write on {{ $labels.instance }} not yet in the backend is {{ $values.A.Value }} s old."
+          description: "Uploads are slow or stuck. Until they finish, those bytes cannot be evicted and exist only on this node."
+      - uid: hypercache-allocation-failures
+        title: "Writes failing for lack of cache space"
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: hypercache-prometheus
+            model:
+              refId: A
+              expr: "sum by (instance, device) (increase(hypercache_allocation_failures_total[15m]))"
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Writes to {{ $labels.device }} on {{ $labels.instance }} failed for lack of space in the last 15 minutes."
+          description: "Everything left on the device is pinned or not yet uploaded. Unpin objects, fix uploads, or add capacity."
+      - uid: hypercache-drive-critical-warning
+        title: "NVMe drive critical warning"
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: hypercache-prometheus
+            model:
+              refId: A
+              expr: "max by (instance, disk, model) (hypercache_drive_critical_warning)"
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.disk }} ({{ $labels.model }}) on {{ $labels.instance }} reports critical warning bits {{ $values.A.Value }}."
+          description: "Bit 0: spare below threshold. 1: temperature. 2: reliability degraded. 3: read-only. 4: volatile backup failed. Check nvme smart-log and plan to replace the drive."
+      - uid: hypercache-drive-spare-low
+        title: "NVMe drive spare at or below threshold"
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: hypercache-prometheus
+            model:
+              refId: A
+              expr: "max by (instance, disk, model) (hypercache_drive_available_spare_percent - hypercache_drive_available_spare_threshold_percent)"
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: lt
+                    params: [1]
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.disk }} ({{ $labels.model }}) on {{ $labels.instance }} has used its spare blocks down to the drive's threshold."
+          description: "The drive is near the end of its life. Replace it."
+      - uid: hypercache-drive-media-errors
+        title: "NVMe drive media errors"
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: hypercache-prometheus
+            model:
+              refId: A
+              expr: "sum by (instance, disk, model) (increase(hypercache_drive_media_errors_total[1h]))"
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.disk }} ({{ $labels.model }}) on {{ $labels.instance }} logged {{ $values.A.Value }} new media error(s) in the last hour."
+          description: "Unrecovered data errors. HyperCache verifies checksums where it has them; check the drive and the daemon log."
+      - uid: hypercache-drive-hot
+        title: "NVMe drive running hot"
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: hypercache-prometheus
+            model:
+              refId: A
+              expr: "max by (instance, disk, model) (hypercache_drive_temperature_celsius)"
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [70]
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.disk }} ({{ $labels.model }}) on {{ $labels.instance }} is at {{ $values.A.Value }} C."
+          description: "Most NVMe drives throttle at 70-80 C. Check airflow and heatsinks."
+      - uid: hypercache-drive-life-used
+        title: "NVMe drive past 90% of rated life"
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: hypercache-prometheus
+            model:
+              refId: A
+              expr: "max by (instance, disk, model) (hypercache_drive_percentage_used)"
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [90]
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.disk }} ({{ $labels.model }}) on {{ $labels.instance }} has used {{ $values.A.Value }}% of its rated endurance."
+          description: "Plan to replace the drive."
+      - uid: hypercache-smart-unreadable
+        title: "Drive SMART can't be read"
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: hypercache-prometheus
+            model:
+              refId: A
+              expr: "min by (instance, disk) (hypercache_drive_health_up)"
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: lt
+                    params: [1]
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HyperCache on {{ $labels.instance }} can't read the SMART health of {{ $labels.disk }}."
+          description: "The drive health alerts can't fire for this drive. Reading SMART needs the daemon to run as root or with CAP_SYS_ADMIN; see the daemon log."

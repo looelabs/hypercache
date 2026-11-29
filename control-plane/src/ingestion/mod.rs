@@ -353,7 +353,22 @@ impl IngestionEngine {
 
     /// Flushes staged/committed data from local chunks to the authoritative S3 / NFS backend
     /// without buffering large objects in memory.
+    /// Uploads an object to its authoritative backend, and counts the upload in the metrics.
     pub async fn flush_to_backend(&self, uri: &str, layout: &[ChunkDescriptor]) -> Result<()> {
+        let started = std::time::Instant::now();
+        let result = self.upload_to_backend(uri, layout).await;
+        if let Some(m) = self.metadata.metrics() {
+            let backend = match self.backend_for(uri) {
+                Backend::S3 => "s3",
+                Backend::Nfs => "nfs",
+            };
+            let bytes: u64 = layout.iter().map(|c| c.length).sum();
+            m.record_upload(backend, result.is_ok(), bytes, started.elapsed());
+        }
+        result
+    }
+
+    async fn upload_to_backend(&self, uri: &str, layout: &[ChunkDescriptor]) -> Result<()> {
         let total: u64 = layout.iter().map(|c| c.length).sum();
 
         match self.backend_for(uri) {

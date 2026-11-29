@@ -13,4 +13,5 @@ pub mod metadata;
 pub mod protocol;
 pub mod ram;
 pub mod server;
+pub mod smart;
 pub mod telemetry;

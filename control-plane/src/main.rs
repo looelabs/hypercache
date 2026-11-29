@@ -530,6 +530,16 @@ async fn run_daemon(
         .unwrap_or(combined_storage_bytes.max(32 * 1024 * 1024 * 1024));
 
     let telemetry = TelemetryCollector::new(&config.metrics_bind_address, metrics_port, metrics_enabled);
+    telemetry
+        .state
+        .init_series(&config.block_devices, config.ram_cache_enabled);
+    if metrics_enabled {
+        hypercache_control_plane::smart::start_drive_metrics(
+            telemetry.state.clone(),
+            config.block_devices.clone(),
+            (config.smart_poll_secs > 0).then(|| std::time::Duration::from_secs(config.smart_poll_secs)),
+        );
+    }
     if combined_storage_bytes > 0 {
         telemetry
             .state
@@ -569,6 +579,9 @@ async fn run_daemon(
     };
     let boot_dur = t_boot.elapsed();
     metadata.register_device_capacities(&detected_devices).await;
+    if metrics_enabled {
+        metadata.register_contents_metrics(config.device_start_offset_bytes);
+    }
 
     if let Some((count, total_bytes)) = restored_info {
         let size_str = if total_bytes >= 1024 * 1024 * 1024 {

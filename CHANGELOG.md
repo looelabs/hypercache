@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Drive wear metrics. `hypercache_bytes_written_total` counts the bytes written to the cache by tier,
+  device, NVMe drive and source (ingest, checkpoint, KV cache, replica).
+  `hypercache_removed_objects_total` and `hypercache_removed_bytes_total` count what left the cache
+  by reason (capacity, space, explicit, replaced, expired) and whether it was read after it was
+  written, which shows how much drive wear went on data nobody read.
+- Drive health metrics from NVMe SMART: life used, data written and read, temperature, spare,
+  critical warnings, media errors, unsafe shutdowns and power-on hours for each NVMe drive under the
+  cache, polled every `smart_poll_secs` (default 60, 0 = off) while metrics are on. Read-only; it
+  needs root or CAP_SYS_ADMIN. Drive serial numbers are not exported.
+- `hypercache_locate_duration_seconds`, a latency histogram for locate by result (hit, miss,
+  ingest), and `hypercache_cache_hits_by_tier_total` (RAM, NVMe, both).
+- Write-back metrics: objects and bytes by state, bytes not yet in the backend and the age of the
+  oldest, uploads to the backend by result, and an upload duration histogram.
+- Space metrics per device: free, still in the reclaim grace period, and reserved; pinned bytes;
+  writes that waited for space, and writes that failed for lack of it.
+- Per-drive I/O from the kernel's counters: throughput, IOPS, latency, utilization and queue
+  depth, including client reads that bypass the daemon.
+- `hypercache_build_info{version}` and `hypercache_start_time_seconds`.
+- Grafana alert rules (`configs/grafana/provisioning/alerting/`): daemon down, failed or stuck
+  checkpoint uploads, writes failing for space, and NVMe critical warning, low spare, media errors,
+  temperature, life used and unreadable SMART.
+- Grafana dashboard rows "Write-Back & Checkpoints", "Space & Reclaim", "Drive I/O (Kernel)",
+  version and uptime, and "Drive Wear & Health" (write rate by source, HyperCache against
+  drive-reported writes, share of evicted data never read, drive writes per day, life used,
+  temperature, spare, media errors) and "Lookup Latency & Hit Tiers".
+
+### Changed
+
+- The Grafana dashboard (now "HyperCache Overview") no longer shows the panels that only
+  `hypercache bench` fed (read throughput, SSD TTFB, S3 metadata latency, GPU wait saved) or that
+  were estimates (egress dollars saved). Its top row now shows the hit ratio and hit volume over the
+  last 5 minutes, hits, misses and ingests per second, and removals by reason. The metrics are still
+  exported.
+
 ## 0.12.0
 
 Safety release: HyperCache no longer overwrites drives that hold other data, and no longer loses or

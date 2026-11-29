@@ -21,6 +21,7 @@ use crate::discovery::DiscoveredDevice;
 use crate::ingestion::IngestionEngine;
 use crate::metadata::MetadataStore;
 use crate::protocol::{ChunkDescriptor, SyncStatus};
+use crate::telemetry::WriteSource;
 
 /// Concurrent chunk fetches per object during a P2P pull
 const P2P_PARALLEL_CHUNKS: usize = 8;
@@ -518,7 +519,7 @@ async fn handle_agent_put_replica(
                 slice = &slice[take..];
                 if buffer.len() == chunk_size {
                     let desc = striper
-                        .stripe_single_chunk(&query.uri, layout.len(), &buffer, None)
+                        .stripe_single_chunk_from(&query.uri, layout.len(), &buffer, None, WriteSource::Replica)
                         .await?;
                     total += buffer.len() as u64;
                     layout.push(desc);
@@ -528,7 +529,7 @@ async fn handle_agent_put_replica(
         }
         if !buffer.is_empty() {
             let desc = striper
-                .stripe_single_chunk(&query.uri, layout.len(), &buffer, None)
+                .stripe_single_chunk_from(&query.uri, layout.len(), &buffer, None, WriteSource::Replica)
                 .await?;
             total += buffer.len() as u64;
             layout.push(desc);

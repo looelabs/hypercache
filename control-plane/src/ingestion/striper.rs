@@ -9,6 +9,7 @@ use crate::config::Config;
 use crate::metadata::MetadataStore;
 use crate::protocol::{ChunkDescriptor, StorageTier};
 use crate::ram::RamMemoryPool;
+use crate::telemetry::WriteSource;
 
 /// The drive an object's first chunk goes on. Each object starts on its own drive, so objects that
 /// don't fill a whole stripe still spread evenly, and readers don't all start on the same drive.
@@ -260,6 +261,33 @@ impl Striper {
     /// The returned descriptor carries the chunk's CRC32. NVMe data is not yet fsynced; callers
     /// publish a layout only after `sync_chunks`.
     pub async fn stripe_single_chunk(
+        &self,
+        uri: &str,
+        chunk_idx: usize,
+        chunk_data: &[u8],
+        target_tier: Option<StorageTier>,
+    ) -> Result<ChunkDescriptor> {
+        self.stripe_single_chunk_from(uri, chunk_idx, chunk_data, target_tier, WriteSource::Ingest)
+            .await
+    }
+
+    /// `stripe_single_chunk`, counting the bytes written under `source` in the wear metrics.
+    pub async fn stripe_single_chunk_from(
+        &self,
+        uri: &str,
+        chunk_idx: usize,
+        chunk_data: &[u8],
+        target_tier: Option<StorageTier>,
+        source: WriteSource,
+    ) -> Result<ChunkDescriptor> {
+        let desc = self.write_single_chunk(uri, chunk_idx, chunk_data, target_tier).await?;
+        if let Some(m) = self.metadata.metrics() {
+            m.record_write(desc.tier, &desc.device, source, desc.length);
+        }
+        Ok(desc)
+    }
+
+    async fn write_single_chunk(
         &self,
         uri: &str,
         chunk_idx: usize,
