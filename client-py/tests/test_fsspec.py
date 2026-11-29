@@ -317,6 +317,104 @@ class TestHyperCacheFSSpec(unittest.TestCase):
         self.assertIsNotNone(commits[0].get("generation"))
         self.assertNotIn("evict", self._actions(uri))
 
+    # fsspec.open() wraps the file in an OpenFile, whose __exit__ calls close() without the
+    # exception, so the discard has to work through a plain close() too.
+
+    def _fsspec_open(self, uri, mode="wb"):
+        return fsspec.open(uri, mode=mode, socket_path=self.SOCKET_PATH, prefer_gds=False)
+
+    def _stage_some(self, f):
+        f.write(b"PARTIAL" * 100)
+        f._flush_chunk_bytes(bytes(f._buffer))  # some data already staged on the device
+        f._buffer.clear()
+
+    def test_exception_in_fsspec_open_block_discards_instead_of_committing(self):
+        uri = "hypercache://checkpoints/crashed_via_fsspec_open.pt"
+        with self.assertRaises(RuntimeError):
+            with self._fsspec_open(uri) as f:
+                self._stage_some(f)
+                raise RuntimeError("torch.save failed")
+        actions = self._actions(uri)
+        self.assertNotIn("commit_write", actions)
+        self.assertIn("evict", actions)
+        self.assertNotIn(uri, self._staged)
+
+    def test_close_in_finally_during_an_exception_discards(self):
+        fs = HyperCacheFileSystem(socket_path=self.SOCKET_PATH, prefer_gds=False)
+        uri = "hypercache://checkpoints/closed_in_finally.pt"
+        f = fs.open(uri, "wb")
+        with self.assertRaises(RuntimeError):
+            try:
+                self._stage_some(f)
+                raise RuntimeError("torch.save failed")
+            finally:
+                f.close()
+        self.assertNotIn("commit_write", self._actions(uri))
+
+    def test_fsspec_open_write_commits(self):
+        uri = "hypercache://checkpoints/good_via_fsspec_open.pt"
+        with self._fsspec_open(uri) as f:
+            f.write(b"GOOD" * 100)
+        self.assertIn("commit_write", self._actions(uri))
+        self.assertNotIn("evict", self._actions(uri))
+
+    def test_write_inside_an_except_block_still_commits(self):
+        # An exception already being handled when the file was opened says nothing about the write
+        uri = "hypercache://checkpoints/emergency_save.pt"
+        try:
+            raise KeyError("training step failed")
+        except KeyError:
+            with self._fsspec_open(uri) as f:
+                f.write(b"GOOD" * 100)
+        self.assertIn("commit_write", self._actions(uri))
+
+    def test_exception_handled_inside_the_block_still_commits(self):
+        uri = "hypercache://checkpoints/recovered.pt"
+        with self._fsspec_open(uri) as f:
+            try:
+                raise ValueError("retry")
+            except ValueError:
+                pass
+            f.write(b"GOOD" * 100)
+        self.assertIn("commit_write", self._actions(uri))
+
+    def test_failure_in_a_write_opened_inside_an_except_block_discards(self):
+        uri = "hypercache://checkpoints/emergency_save_crashed.pt"
+        with self.assertRaises(RuntimeError):
+            try:
+                raise KeyError("training step failed")
+            except KeyError:
+                with self._fsspec_open(uri) as f:
+                    self._stage_some(f)
+                    raise RuntimeError("torch.save failed")
+        self.assertNotIn("commit_write", self._actions(uri))
+
+    # A file's read() returns bytes: safetensors.load(f.read()), json and pickle reject mmap and
+    # bytearray, which the readers return.
+
+    def test_read_returns_bytes(self):
+        fs = HyperCacheFileSystem(socket_path=self.SOCKET_PATH, prefer_gds=False)
+        with fs.open("hypercache://models/mock-model.bin", "rb") as f:
+            self.assertIs(type(f.read(24)), bytes)
+            self.assertIs(type(f.read()), bytes)
+
+    def test_read_returns_bytes_for_large_reads(self):
+        import mmap
+        fs = HyperCacheFileSystem(socket_path=self.SOCKET_PATH, prefer_gds=False)
+        with fs.open("hypercache://models/mock-model.bin", "rb") as f:
+            real = f.reader.read_range
+
+            def as_mmap(layout, start_offset, length):  # what the reader returns at 1 MiB and up
+                data = real(layout, start_offset, length)
+                m = mmap.mmap(-1, len(data))
+                m[:] = bytes(data)
+                return m
+
+            f.reader.read_range = as_mmap
+            content = f.read()
+        self.assertIs(type(content), bytes)
+        self.assertEqual(content, self._full_payload)
+
 
 if __name__ == "__main__":
     unittest.main()

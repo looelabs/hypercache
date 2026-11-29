@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import sys
 from typing import Any, Dict, List, Optional
 
 import fsspec
@@ -94,6 +95,10 @@ class HyperCacheFile(io.RawIOBase):
             start_offset=self._pos,
             length=bytes_to_read,
         )
+        # The readers return an mmap or bytearray; a file's read() returns bytes, which is what
+        # safetensors, json and pickle accept. readinto() reads without the copy.
+        if not isinstance(data, bytes):
+            data = bytes(data)
 
         self._pos += len(data)
         return data
@@ -197,6 +202,9 @@ class HyperCacheWriteFile(io.RawIOBase):
         self._generation: Optional[int] = None
         self._closed = False
         self._writer = DirectBlockWriter()
+        # The exception being handled when the file was opened, if any. close() compares against it
+        # to tell a write that failed part way from a file opened inside an unrelated except block.
+        self._exc_at_open = sys.exc_info()[1]
 
     def writable(self) -> bool:
         return not self._closed
@@ -333,6 +341,18 @@ class HyperCacheWriteFile(io.RawIOBase):
         write is discarded so a half-written object never stays behind.
         """
         if self._closed:
+            return
+        # fsspec.open() wraps the file in an OpenFile whose __exit__ calls close() without the
+        # exception, so a with block that failed part way (a crashed torch.save) arrives here as a
+        # plain close. An exception that is being handled now and was not when the file was opened
+        # means the data is incomplete: discard it instead of committing it.
+        in_flight = sys.exc_info()[1]
+        if in_flight is not None and in_flight is not self._exc_at_open:
+            logger.warning(
+                f"Discarding the write of {self.uri}: closed while an exception was raised "
+                f"({type(in_flight).__name__}), so the data may be incomplete"
+            )
+            self.abort()
             return
         self._closed = True
         try:

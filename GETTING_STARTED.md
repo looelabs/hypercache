@@ -94,6 +94,8 @@ Each GPU node runs the `./hypercache` agent daemon. The agent automatically disc
 
 Use identical drives on each node: the same model, capacity and PCIe generation, in slots with the same lane width. HyperCache stripes evenly, so the slowest drive sets the speed for all of them (see [Hardware & System Requirements](README.md#hardware--system-requirements)).
 
+**Prepare the drives first.** Auto discovery only uses a drive that is blank or already marked as a HyperCache drive. It refuses, and leaves untouched, any drive holding data it didn't write: a filesystem, a partition table, LVM, RAID or anything else. New drives are usually blank. For a drive that was used before, unmount it and run `sudo hypercache prepare-drive /dev/disk/by-id/<name>`, which erases and marks it after you confirm. `sudo hypercache -c configs/hypercache-agent.toml inspect` shows which drives will be used and why any are refused. See [Raw Drives Without a Filesystem](README.md#1-storage-drives-raw-unformatted-block-devices-nvme-recommended-sata-ssd-supported).
+
 ### Worker Configuration (`configs/hypercache-agent.toml` on GPU Nodes)
 
 ```toml

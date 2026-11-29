@@ -108,8 +108,8 @@ step() {
         printf 'FAIL (%ss)\n' "$((SECONDS - t0))"
         RESULTS+=("FAIL  $name  (log: $log)")
         FAILED=1
-        echo "    ---- last 30 lines of $log ----"
-        tail -n 30 "$log" | sed 's/^/    /'
+        echo "    ---- last 80 lines of $log ----"
+        tail -n 80 "$log" | sed 's/^/    /'
     fi
 }
 

@@ -217,11 +217,23 @@ else
     tail -20 "$WORK/sparse.log"
 fi
 
+# On a failure, show why discovery did or didn't use the drive (CI prints only the end of this log)
+claim_diag() { # daemon-or-inspect log
+    echo "    -- discovery and claim lines of $1:"
+    grep -a -E "Discover|Exclud|refus|blank|marker|Marked|Erase|erase|manifest|in-use|mounted|HyperCache drive|WARN|ERROR" "$1" |
+        sed 's/\x1b\[[0-9;]*m//g' | tail -20 | sed 's/^/      /'
+    echo "    -- first 32 bytes of $LOOP2: $(head -c 32 "$LOOP2" | od -An -c | tr -s ' ' | head -2 | tr '\n' ' ')"
+    echo "    -- devices in the manifest: $(grep -a -o '"/dev/[a-z0-9]*"' "$WORK/meta/metadata.json" 2>/dev/null | sort -u | tr '\n' ' ')"
+}
+
 echo "== bare metal: auto discovery uses only blank, marked or allowed drives"
 rm -rf "$WORK/meta"
 truncate -s 256M "$WORK/auto.img"
 LOOP2=$(losetup -f --show "$WORK/auto.img") || { fail "attach second loop device"; exit 1; }
 L2=${LOOP2#/dev/}
+# A loop device takes the rotational flag of the disk under its backing file, and auto discovery
+# skips rotational drives; some CI runners have a rotational disk
+echo 0 > "/sys/block/$L2/queue/rotational"
 auto_cfg() { # file [extra toml line]
     cat > "$1" <<EOF
 storage_backing_mode = "raw_block"
@@ -249,7 +261,7 @@ if grep -q "not blank and is not a HyperCache drive" "$WORK/inspect.log" && grep
     pass "a drive holding data is refused, with how to erase it"
 else
     fail "a drive holding data is refused, with how to erase it"
-    tail -5 "$WORK/inspect.log"
+    claim_diag "$WORK/inspect.log"
 fi
 if start_daemon "$WORK/auto.toml" "$WORK/auto-refused.log"; then
     if uses_loop2 "$WORK/auto-refused.log"; then
@@ -260,7 +272,7 @@ if start_daemon "$WORK/auto.toml" "$WORK/auto-refused.log"; then
     stop_daemon
 else
     fail "daemon starts without the drive holding data"
-    tail -5 "$WORK/auto-refused.log"
+    claim_diag "$WORK/auto-refused.log"
 fi
 [ "$(sha256sum < "$LOOP2")" = "$before" ] && pass "the drive holding data is left untouched" ||
     fail "the drive holding data is left untouched"
@@ -284,12 +296,13 @@ if start_daemon "$WORK/auto.toml" "$WORK/auto-marked.log" && uses_loop2 "$WORK/a
         pass "the marked drive is still used after a restart with cached data on it"
     else
         fail "the marked drive is still used after a restart with cached data on it"
-        tail -5 "$WORK/auto-restart.log"
+        claim_diag "$WORK/auto-restart.log"
+        claim_diag "$WORK/auto-restart.log"
     fi
     stop_daemon
 else
     fail "auto discovery uses the marked drive"
-    tail -10 "$WORK/auto-marked.log"
+    claim_diag "$WORK/auto-marked.log"
     stop_daemon
 fi
 
@@ -318,7 +331,7 @@ if start_daemon "$WORK/auto.toml" "$WORK/auto-upgrade.log" && uses_loop2 "$WORK/
     stop_daemon
 else
     fail "a drive the manifest lists is kept and marked, not erased"
-    tail -10 "$WORK/auto-upgrade.log"
+    claim_diag "$WORK/auto-upgrade.log"
     stop_daemon
 fi
 
@@ -334,6 +347,7 @@ if start_daemon "$WORK/zero-bad.toml" "$WORK/zero-bad.log"; then
         pass "zero_devices_with_data ignores kernel names like $LOOP2"
     else
         fail "zero_devices_with_data ignores kernel names like $LOOP2"
+        claim_diag "$WORK/zero-bad.log"
     fi
     stop_daemon
 else
@@ -349,11 +363,12 @@ if start_daemon "$WORK/zero.toml" "$WORK/zero.log" && uses_loop2 "$WORK/zero.log
         pass "a drive already claimed is not erased again"
     else
         fail "a drive already claimed is not erased again"
+        claim_diag "$WORK/zero2.log"
     fi
     stop_daemon
 else
     fail "zero_devices_with_data erases and claims a drive named by /dev/disk/by-id/"
-    tail -10 "$WORK/zero.log"
+    claim_diag "$WORK/zero.log"
     stop_daemon
 fi
 
