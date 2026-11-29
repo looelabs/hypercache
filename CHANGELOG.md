@@ -17,6 +17,8 @@
 - `zero_devices_with_data` (default empty): drives, by `/dev/disk/by-id/` name only, that the daemon
   may erase once at start and claim. Kernel names such as `/dev/nvme0n1` are rejected, because they
   can change between boots.
+- `staged_write_timeout_secs` (default 1800, 0 = off): a staged write that is not committed within
+  this many seconds of its last stage or append is removed, files included.
 
 Upgrade note: drives HyperCache already uses keep working when metadata persistence is on (the
 manifest lists them; they are marked on the first start). With `metadata_persistence_enabled =
@@ -29,6 +31,27 @@ signatures only, as before.
 - Raw drive discovery took the parent disk of `loop1` to be `loop`, and of `dm-1` to be `dm-`, so
   one mounted loop or device-mapper device excluded all of them. Only `sd`, `vd`, `xvd` and `hd`
   names have their partition number appended directly; other names end a partition in `p<N>`.
+- Python client: a checkpoint write that failed part way was committed. Leaving a
+  `with fs.open(uri, "wb")` block by an exception (for example a crashed `torch.save`) committed
+  whatever had been written, and write-back then copied the truncated file over the good copy in
+  the backend; a file that was never closed was committed the same way when garbage-collected.
+  Such a write is now discarded instead (only if it is still this writer's staging), and the
+  backend keeps the previous copy. A failed commit used to be logged as a warning and otherwise
+  ignored: `close()` now raises `IOError`. `HyperCacheWriteFile.abort()` discards a write
+  explicitly. `locate` reports the layout generation of a staged object, so the writer can tell
+  its own staging from a newer one.
+- Pinned objects, and checkpoints not yet written to the backend, could be evicted under cache
+  pressure. Their zero eviction weight did not stop the metadata cache from removing them (it
+  evicts zero-weight entries too, especially when a frequently requested object is admitted), and
+  the eviction deleted their data, so a checkpoint that had not reached S3 could be lost. They are
+  now kept through such evictions and still served.
+- Half-written checkpoints were served as cached. A staged write that was never committed (the
+  client died, or the daemon restarted, mid-write) stayed forever with its files, and `locate`
+  returned its layout as a HIT, so a reader that trusted HIT got unwritten chunks. `locate` now
+  answers MISS for a staged object (with `sync_status` STAGED and no layout) and does not ingest
+  over it; preload and the fleet agent API refuse it too. Staged writes are dropped on restart, and
+  removed while the daemon runs after `staged_write_timeout_secs`. The Python client now passes
+  `sync_status` through on a MISS.
 - Raw drive discovery could claim, and overwrite, drives that hold data. It only recognised
   filesystem superblocks, so an unmounted disk with a partition table, an LVM physical volume, a
   LUKS or md RAID member, a ZFS pool member or a Ceph BlueStore device looked blank, and a device
