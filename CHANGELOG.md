@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
+
+Observability release: HyperCache now reports how much it writes to each NVMe drive and why, how
+much of that was evicted without ever being read, the drives' own SMART health and I/O, whether
+checkpoints have reached the backend, and how close each device is to full. The Grafana dashboard
+is reworked around these, and ships with alert rules. Minor release, for the new config key and
+metrics. No change to how data is cached, written or served.
+
+Upgrade notes:
+- New config key `smart_poll_secs` (default 60). While metrics are on, the daemon reads the SMART
+  health log of the NVMe drives under its cache devices this often (read-only). That needs root or
+  CAP_SYS_ADMIN; without it the drive shows as `hypercache_drive_health_up 0`. Set 0 to turn it off.
+- Grafana: the provisioned dashboard (uid `hypercache-overview`) is now titled "HyperCache
+  Overview". Panels fed only by `hypercache bench` and the egress dollar estimate are removed, so
+  queries against those panels need the metric names directly; the metrics themselves are unchanged.
+  Edits made to the provisioned dashboard in the UI are replaced on the next provisioning load.
+- Grafana also loads ten alert rules from `configs/grafana/provisioning/alerting/` into a
+  "HyperCache" folder. They notify nobody until you add a contact point.
+- Known issue (not new in this release): under space pressure, an ingest can fail with "capacity
+  exhausted" although the device's free and reclaiming space together exceed the request. The
+  client gets an error for that object. `hypercache_allocation_failures_total` and its alert now
+  show when it happens.
 
 ### Added
 
