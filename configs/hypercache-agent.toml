@@ -181,3 +181,8 @@ agent_http_port = 9115
 metrics_enabled = false
 metrics_bind_address = "127.0.0.1"
 metrics_port = 9110
+
+# How often to read the SMART health (life used, writes, temperature, spare, media errors) of the
+# NVMe drives under the cache into the metrics, in seconds, while metrics are on. Read-only. Needs
+# root or CAP_SYS_ADMIN; a drive that can't be read shows as hypercache_drive_health_up 0. 0 = never.
+smart_poll_secs = 60

@@ -225,6 +225,10 @@ struct Inner {
     /// When each STAGED object was last staged or appended to. In memory only: STAGED entries do
     /// not survive a restart. Used to expire writes that are never committed.
     staged_activity: Mutex<HashMap<String, Instant>>,
+    /// Whether each object written since the daemon started has been read (a locate hit) since it
+    /// was written, by layout generation. Objects restored from the manifest are not in it: their
+    /// history is unknown. In memory only; feeds the read-once (written, never used) metrics.
+    read_since_write: Mutex<HashMap<String, (u64, bool)>>,
     metrics: Option<Arc<MetricsState>>,
     persister: Option<Persister>,
     /// True while `LOCAL_ONLY` commits may skip the device flush: always without a manifest (nothing
@@ -281,6 +285,7 @@ impl MetadataStore {
             reclaim_reserve_percent: AtomicU64::new(0),
             last_access: Mutex::new(HashMap::new()),
             staged_activity: Mutex::new(HashMap::new()),
+            read_since_write: Mutex::new(HashMap::new()),
             metrics,
             persister: persistence_path.map(|path| Persister {
                 path,
@@ -352,6 +357,7 @@ impl MetadataStore {
                     m.evictions_total.fetch_add(1, Ordering::Relaxed);
                     m.evicted_bytes_total.fetch_add(val.object_size, Ordering::Relaxed);
                 }
+                Self::account_removal_inner(&inner, "capacity", key.as_str(), &val);
                 Self::quarantine_chunks_inner(&inner, &val.chunk_layout);
                 Self::update_metrics_counters_inner(&inner);
                 Self::mark_dirty_inner(&inner);
@@ -393,6 +399,149 @@ impl MetadataStore {
 
     fn forget_access(&self, uri: &str) {
         self.inner.last_access.lock().unwrap().remove(uri);
+    }
+
+    /// The metrics this store reports to, if any.
+    pub fn metrics(&self) -> Option<&Arc<MetricsState>> {
+        self.inner.metrics.as_ref()
+    }
+
+    /// Lets the metrics exporter read the cache contents and device space when it is scraped.
+    /// `initial_offset` is where allocations start on each device (`device_start_offset_bytes`).
+    pub fn register_contents_metrics(&self, initial_offset: u64) {
+        let Some(ref m) = self.inner.metrics else {
+            return;
+        };
+        let weak = Arc::downgrade(&self.inner);
+        m.set_contents_source(Box::new(move || {
+            weak.upgrade()
+                .map(|inner| Self::contents_inner(&inner, initial_offset))
+                .unwrap_or_default()
+        }));
+    }
+
+    fn state_label(status: Option<SyncStatus>) -> &'static str {
+        match status {
+            None => "clean",
+            Some(SyncStatus::Staged) => "staged",
+            Some(SyncStatus::Committed) => "committed",
+            Some(SyncStatus::SyncingBackend) => "syncing_backend",
+            Some(SyncStatus::SyncedBackend) => "synced_backend",
+            Some(SyncStatus::SyncFailed) => "sync_failed",
+            Some(SyncStatus::ReplicaCommitted) => "replica_committed",
+            Some(SyncStatus::LocalOnly) => "local_only",
+        }
+    }
+
+    fn contents_inner(inner: &Inner, initial_offset: u64) -> crate::telemetry::CacheContents {
+        let mut c = crate::telemetry::CacheContents::default();
+        for state in [
+            None,
+            Some(SyncStatus::Staged),
+            Some(SyncStatus::Committed),
+            Some(SyncStatus::SyncingBackend),
+            Some(SyncStatus::SyncedBackend),
+            Some(SyncStatus::SyncFailed),
+            Some(SyncStatus::ReplicaCommitted),
+            Some(SyncStatus::LocalOnly),
+        ] {
+            c.by_state.insert(Self::state_label(state), (0, 0));
+        }
+        {
+            let mirror = inner.entries_mirror.lock().unwrap();
+            for meta in mirror.values() {
+                let e = c.by_state.entry(Self::state_label(meta.sync_status)).or_insert((0, 0));
+                e.0 += 1;
+                e.1 += meta.object_size;
+                if meta.pinned {
+                    c.pinned.0 += 1;
+                    c.pinned.1 += meta.object_size;
+                }
+                let pending = matches!(
+                    meta.sync_status,
+                    Some(SyncStatus::Committed) | Some(SyncStatus::SyncingBackend) | Some(SyncStatus::SyncFailed)
+                );
+                if pending && c.oldest_pending_upload.is_none_or(|t| meta.created_at < t) {
+                    c.oldest_pending_upload = Some(meta.created_at);
+                }
+            }
+        }
+        let mut reclaiming: HashMap<String, u64> = HashMap::new();
+        for e in inner.quarantine.lock().unwrap().iter() {
+            *reclaiming.entry(e.device.clone()).or_insert(0) += e.length;
+        }
+        let percent = inner.reclaim_reserve_percent.load(Ordering::Relaxed);
+        {
+            let pools = inner.free_pools.lock().unwrap();
+            let alloc = inner.local_alloc.lock().unwrap();
+            for (dev, pool) in pools.iter().filter(|(_, p)| p.capacity_bytes > 0) {
+                let frontier = Self::align_up_4k(alloc.get(dev).copied().unwrap_or(initial_offset).max(initial_offset));
+                c.devices.insert(
+                    dev.clone(),
+                    crate::telemetry::DeviceSpace {
+                        tier: "nvme",
+                        capacity_bytes: pool.capacity_bytes,
+                        free_bytes: pool.free_bytes() + pool.capacity_bytes.saturating_sub(frontier),
+                        reclaiming_bytes: reclaiming.get(dev).copied().unwrap_or(0),
+                        reserve_bytes: pool.capacity_bytes / 100 * percent,
+                    },
+                );
+            }
+        }
+        if let Some(pool) = inner.ram_pool.read().unwrap().clone() {
+            let capacity = pool.get_capacity_bytes();
+            c.devices.insert(
+                "shm".to_string(),
+                crate::telemetry::DeviceSpace {
+                    tier: "ram",
+                    capacity_bytes: capacity,
+                    free_bytes: capacity.saturating_sub(pool.get_used_bytes()),
+                    ..Default::default()
+                },
+            );
+        }
+        c
+    }
+
+    /// Records that a reader was given this generation of `uri` (a locate hit, or the ingest a
+    /// locate asked for), for the read-once metrics.
+    pub fn note_read(&self, uri: &str, generation: u64) {
+        if let Some(entry) = self.inner.read_since_write.lock().unwrap().get_mut(uri) {
+            if entry.0 == generation {
+                entry.1 = true;
+            }
+        }
+    }
+
+    /// Who wrote an object, as far as its status tells: an ingest has no sync status, a KV block
+    /// is LOCAL_ONLY, a replica REPLICA_COMMITTED, an uncommitted write STAGED, and anything else
+    /// is a client write with write-back (a checkpoint).
+    fn source_label(meta: &StoredMetadata) -> &'static str {
+        match meta.sync_status {
+            None => "ingest",
+            Some(SyncStatus::LocalOnly) => "kv_cache",
+            Some(SyncStatus::ReplicaCommitted) => "replica",
+            Some(SyncStatus::Staged) => "staged",
+            Some(_) => "checkpoint",
+        }
+    }
+
+    /// Counts an object leaving the cache, with whether it was read since it was written.
+    fn account_removal_inner(inner: &Inner, reason: &'static str, uri: &str, meta: &StoredMetadata) {
+        let read = {
+            let mut reads = inner.read_since_write.lock().unwrap();
+            match reads.get(uri) {
+                Some(&(generation, read)) if generation == meta.generation => {
+                    reads.remove(uri);
+                    Some(read)
+                }
+                // A newer generation's entry, or none: this generation's history is unknown
+                _ => None,
+            }
+        };
+        if let Some(ref m) = inner.metrics {
+            m.record_removal(reason, Self::source_label(meta), read, meta.object_size);
+        }
     }
 
     /// Returns a fresh, process-unique layout generation number.
@@ -505,6 +654,7 @@ impl MetadataStore {
         for (uri, meta) in &expired {
             self.cache.invalidate(uri).await;
             self.forget_access(uri);
+            Self::account_removal_inner(&self.inner, "expired", uri, meta);
             self.quarantine_chunks(&meta.chunk_layout);
             warn!(
                 "Removed staged write '{}' ({} bytes): not committed within {} s of its last stage or append",
@@ -622,6 +772,14 @@ impl MetadataStore {
         };
         self.touch(uri);
         self.note_staged_activity(uri, sync_status == Some(SyncStatus::Staged));
+        if let Some(ref prev) = old_meta {
+            Self::account_removal_inner(&self.inner, "replaced", uri, prev);
+        }
+        self.inner
+            .read_since_write
+            .lock()
+            .unwrap()
+            .insert(uri.to_string(), (generation, false));
         self.cache.insert(uri.to_string(), meta).await;
 
         if let Some(prev) = old_meta {
@@ -1052,7 +1210,31 @@ impl MetadataStore {
             Ok(off) => return Ok(off),
             Err(e) => e,
         };
+        let started = Instant::now();
+        let result = self
+            .allocate_under_pressure(exclude_uri, device, aligned_len, initial_offset, &mut last_err)
+            .await;
+        if let Some(ref m) = self.inner.metrics {
+            if result.as_ref().is_ok_and(|(_, waited)| *waited) || result.as_ref().is_err_and(|waited| *waited) {
+                m.record_allocation_wait(device, started.elapsed());
+            }
+            if result.is_err() {
+                m.record_allocation_failure(device);
+            }
+        }
+        result.map(|(off, _)| off).map_err(|_| last_err)
+    }
 
+    /// The slow path of `allocate_or_wait`: evicts, then waits for quarantined extents. Returns
+    /// whether it waited, both on success and on failure.
+    async fn allocate_under_pressure(
+        &self,
+        exclude_uri: Option<&str>,
+        device: &str,
+        aligned_len: u64,
+        initial_offset: u64,
+        last_err: &mut anyhow::Error,
+    ) -> std::result::Result<(u64, bool), bool> {
         // A wait costs a whole grace period, so make it count: bring back the full reserve, not
         // just this one chunk.
         let target = aligned_len.max(self.reserve_bytes(device));
@@ -1087,12 +1269,12 @@ impl MetadataStore {
             tokio::time::sleep_until(tokio::time::Instant::from_std(expiry)).await;
             self.drain_quarantine();
             match self.try_allocate(device, aligned_len, initial_offset) {
-                Ok(off) => return Ok(off),
-                Err(e) => last_err = e,
+                Ok(off) => return Ok((off, true)),
+                Err(e) => *last_err = e,
             }
         }
 
-        Err(last_err)
+        Err(waited)
     }
 
     /// The reserve for `device` in bytes: `reclaim_reserve_percent` of its capacity (0 when the
@@ -1225,6 +1407,7 @@ impl MetadataStore {
             m.evictions_total.fetch_add(1, Ordering::Relaxed);
             m.evicted_bytes_total.fetch_add(meta.object_size, Ordering::Relaxed);
         }
+        Self::account_removal_inner(&self.inner, "space", &uri, &meta);
         // A reader may have resolved this layout just before the eviction, so its extents serve
         // the grace period like any other freed extent.
         self.quarantine_chunks(&meta.chunk_layout);
@@ -1566,6 +1749,7 @@ impl MetadataStore {
                 m.evictions_total.fetch_add(1, Ordering::Relaxed);
                 m.evicted_bytes_total.fetch_add(meta.object_size, Ordering::Relaxed);
             }
+            Self::account_removal_inner(&self.inner, "explicit", uri, &meta);
             self.update_metrics_counters();
             self.flush_to_disk().await?;
             Ok(Some(meta.object_size))
@@ -1605,6 +1789,7 @@ impl MetadataStore {
             let chunks: Vec<ChunkDescriptor> = mirror.values().flat_map(|m| m.chunk_layout.iter().cloned()).collect();
             mirror.clear();
             self.inner.last_access.lock().unwrap().clear();
+            self.inner.read_since_write.lock().unwrap().clear();
             (count, total_bytes, chunks)
         };
 
@@ -1649,6 +1834,7 @@ impl MetadataStore {
             total_bytes += meta.object_size;
             self.cache.invalidate(uri).await;
             self.forget_access(uri);
+            self.inner.read_since_write.lock().unwrap().remove(uri);
             self.quarantine_chunks(&meta.chunk_layout);
         }
         self.update_metrics_counters();
@@ -1985,7 +2171,8 @@ mod tests {
     /// and nothing else can be evicted (issue #10).
     #[tokio::test]
     async fn test_capacity_pressure_waits_for_quarantined_extents() {
-        let store = MetadataStore::new(100 * 1024 * 1024, None, None);
+        let metrics = Arc::new(MetricsState::default());
+        let store = MetadataStore::new(100 * 1024 * 1024, Some(metrics.clone()), None);
         let grace = Duration::from_millis(300);
         store.set_reclaim_grace(grace);
         store
@@ -2008,13 +2195,19 @@ mod tests {
         let again = store.allocate_chunk_offset("/dev/w0", 4194304, 4096).await.unwrap();
         assert_eq!(again, off);
         assert!(started.elapsed() >= grace, "reused after {:?}", started.elapsed());
+        // The wait is counted, and it did not fail
+        let (waits, secs) = metrics.allocation_waits.lock().unwrap()["/dev/w0"];
+        assert_eq!(waits, 1);
+        assert!(secs >= grace.as_secs_f64(), "{secs}");
+        assert!(!metrics.allocation_failures.lock().unwrap().contains_key("/dev/w0"));
     }
 
     /// When even the space that frees up within the grace period can't fit the request, the
     /// allocation fails after at most about one grace period instead of reusing it early or hanging.
     #[tokio::test]
     async fn test_capacity_pressure_gives_up_after_one_grace_period() {
-        let store = MetadataStore::new(100 * 1024 * 1024, None, None);
+        let metrics = Arc::new(MetricsState::default());
+        let store = MetadataStore::new(100 * 1024 * 1024, Some(metrics.clone()), None);
         let grace = Duration::from_millis(300);
         store.set_reclaim_grace(grace);
         store
@@ -2058,6 +2251,71 @@ mod tests {
         );
         assert!(took < grace * 3, "waited {:?}, far past the grace period", took);
         assert!(store.get_layout("hypercache://pinned.bin").await.unwrap().is_some());
+        assert_eq!(metrics.allocation_failures.lock().unwrap()["/dev/g0"], 1);
+        assert_eq!(metrics.allocation_waits.lock().unwrap()["/dev/g0"].0, 1);
+        // An allocation that fits at once is neither a wait nor a failure
+        metrics.allocation_waits.lock().unwrap().clear();
+        store.allocate_chunk_offset("/dev/g0", 4096, 4096).await.unwrap();
+        assert!(metrics.allocation_waits.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_contents_metrics_count_states_pins_pending_uploads_and_space() {
+        let metrics = Arc::new(MetricsState::default());
+        let store = MetadataStore::new(100 * 1024 * 1024, Some(metrics.clone()), None);
+        store.set_reclaim_grace(Duration::from_secs(60));
+        let mib = 1024 * 1024;
+        store
+            .register_device_capacities(&[test_device("/dev/c0", 4096 + 16 * mib)])
+            .await;
+        store.register_contents_metrics(4096);
+        let mut put = Vec::new();
+        for (uri, status, pinned) in [
+            ("hypercache://clean", None, false),
+            ("hypercache://model", None, true),
+            ("hypercache://ckpt-queued", Some(SyncStatus::Committed), false),
+            ("hypercache://ckpt-failed", Some(SyncStatus::SyncFailed), false),
+            ("hypercache://kv", Some(SyncStatus::LocalOnly), false),
+            ("hypercache://gone", None, false),
+        ] {
+            let off = store.allocate_chunk_offset("/dev/c0", 2 * mib, 4096).await.unwrap();
+            store
+                .save_layout_full(
+                    uri,
+                    2 * mib,
+                    mib as usize,
+                    vec![nvme("/dev/c0", off, 2 * mib)],
+                    status,
+                    pinned,
+                )
+                .await
+                .unwrap();
+            put.push(uri);
+        }
+        // The removed object's blocks are in the grace period, not free yet
+        store.evict_entry("hypercache://gone").await.unwrap();
+
+        let c = (metrics.contents_source.lock().unwrap().as_ref().unwrap())();
+        assert_eq!(c.by_state["clean"], (2, 4 * mib));
+        assert_eq!(c.by_state["committed"], (1, 2 * mib));
+        assert_eq!(c.by_state["sync_failed"], (1, 2 * mib));
+        assert_eq!(c.by_state["local_only"], (1, 2 * mib));
+        assert_eq!(c.by_state["staged"], (0, 0), "every state is listed, even when empty");
+        assert_eq!(c.pinned, (1, 2 * mib));
+        assert!(c.oldest_pending_upload.is_some());
+        let d = &c.devices["/dev/c0"];
+        assert_eq!(d.tier, "nvme");
+        assert_eq!(d.capacity_bytes, 4096 + 16 * mib);
+        assert_eq!(d.reclaiming_bytes, 2 * mib);
+        assert_eq!(d.free_bytes, 4 * mib, "16 MiB minus 6 allocations of 2 MiB");
+
+        let out = metrics.render_prometheus();
+        assert!(out.contains("hypercache_pending_upload_objects 2\n"), "{out}");
+        assert!(out.contains(&format!("hypercache_pending_upload_bytes {}\n", 4 * mib)));
+        assert!(out.contains(&format!(
+            "hypercache_device_reclaiming_bytes{{tier=\"nvme\",device=\"/dev/c0\"}} {}",
+            2 * mib
+        )));
     }
 
     /// Pressure eviction picks the object used longest ago, not the one created first.
@@ -2495,6 +2753,149 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(after, custom_start);
+    }
+
+    fn removed_bytes(m: &MetricsState) -> Vec<((&'static str, &'static str, &'static str), u64)> {
+        m.removed.lock().unwrap().iter().map(|(k, v)| (*k, v.1)).collect()
+    }
+
+    #[tokio::test]
+    async fn test_removal_says_whether_the_object_was_read_after_being_written() {
+        let metrics = Arc::new(MetricsState::default());
+        let store = MetadataStore::new(64 * 1024 * 1024, Some(metrics.clone()), None);
+        let mib = 1024 * 1024;
+        let save = |uri: &'static str, status: Option<SyncStatus>| {
+            let store = store.clone();
+            async move {
+                store
+                    .save_layout_full(uri, mib, mib as usize, vec![nvme("/dev/vdc", 4096, mib)], status, false)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        save("hypercache://never-read", None).await;
+        let g = save("hypercache://read", None).await;
+        store.note_read("hypercache://read", g);
+        let g = save("hypercache://kv", Some(SyncStatus::LocalOnly)).await;
+        store.note_read("hypercache://kv", g);
+        save("hypercache://ckpt", Some(SyncStatus::Committed)).await;
+        for uri in [
+            "hypercache://never-read",
+            "hypercache://read",
+            "hypercache://kv",
+            "hypercache://ckpt",
+        ] {
+            store.evict_entry(uri).await.unwrap();
+        }
+        assert_eq!(
+            removed_bytes(&metrics),
+            vec![
+                (("explicit", "checkpoint", "no"), mib),
+                (("explicit", "ingest", "no"), mib),
+                (("explicit", "ingest", "yes"), mib),
+                (("explicit", "kv_cache", "yes"), mib),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_capacity_evictions_of_unread_objects_are_counted_as_unread() {
+        let metrics = Arc::new(MetricsState::default());
+        // The smallest metadata cache is 100 MiB, so 30 objects of 8 MiB must evict some
+        let store = MetadataStore::new(100 * 1024 * 1024, Some(metrics.clone()), None);
+        let mib = 1024 * 1024;
+        for i in 0..30u64 {
+            store
+                .save_layout(
+                    &format!("hypercache://scan/{i}"),
+                    8 * mib,
+                    4 * mib as usize,
+                    vec![nvme("/dev/vdc", 4096 + i * 8 * mib, 8 * mib)],
+                )
+                .await
+                .unwrap();
+        }
+        store.run_pending_cache_tasks().await;
+        let removed = removed_bytes(&metrics);
+        let evicted: u64 = removed.iter().map(|(_, b)| b).sum();
+        assert!(evicted >= 8 * mib, "expected capacity evictions, got {:?}", removed);
+        assert!(
+            removed.iter().all(|(k, _)| *k == ("capacity", "ingest", "no")),
+            "every evicted object was written and never read: {:?}",
+            removed
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_read_of_an_older_generation_does_not_count_for_the_new_one() {
+        let metrics = Arc::new(MetricsState::default());
+        let store = MetadataStore::new(64 * 1024 * 1024, Some(metrics.clone()), None);
+        let mib = 1024 * 1024;
+        let uri = "hypercache://ckpt/step.pt";
+        let layout = || vec![nvme("/dev/vdc", 4096, mib)];
+        let old = store
+            .save_layout_full(uri, mib, mib as usize, layout(), Some(SyncStatus::Committed), false)
+            .await
+            .unwrap();
+        store.note_read(uri, old);
+        // Overwritten: the old copy was read, and leaves as replaced
+        store
+            .save_layout_full(uri, 2 * mib, mib as usize, layout(), Some(SyncStatus::Committed), false)
+            .await
+            .unwrap();
+        // A reader still holding the old layout does not make the new one read
+        store.note_read(uri, old);
+        store.evict_entry(uri).await.unwrap();
+        assert_eq!(
+            removed_bytes(&metrics),
+            vec![
+                (("explicit", "checkpoint", "no"), 2 * mib),
+                (("replaced", "checkpoint", "yes"), mib)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_an_object_whose_history_is_unknown_is_not_counted_as_unread() {
+        let metrics = Arc::new(MetricsState::default());
+        let store = MetadataStore::new(64 * 1024 * 1024, Some(metrics.clone()), None);
+        let mib = 1024 * 1024;
+        store
+            .save_layout_full(
+                "hypercache://restored",
+                mib,
+                mib as usize,
+                vec![nvme("/dev/vdc", 4096, mib)],
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        // As after a restart: the object is in the cache, its read history is not
+        store.inner.read_since_write.lock().unwrap().clear();
+        store.evict_entry("hypercache://restored").await.unwrap();
+        assert_eq!(removed_bytes(&metrics), vec![(("explicit", "ingest", "unknown"), mib)]);
+    }
+
+    #[tokio::test]
+    async fn test_expired_staged_writes_are_counted_as_expired() {
+        let metrics = Arc::new(MetricsState::default());
+        let store = MetadataStore::new(64 * 1024 * 1024, Some(metrics.clone()), None);
+        let mib = 1024 * 1024;
+        store
+            .save_layout_full(
+                "hypercache://half",
+                mib,
+                mib as usize,
+                vec![nvme("/dev/vdc", 4096, mib)],
+                Some(SyncStatus::Staged),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.expire_stale_staged(Duration::ZERO).await.len(), 1);
+        assert_eq!(removed_bytes(&metrics), vec![(("expired", "staged", "no"), mib)]);
     }
 
     #[tokio::test]

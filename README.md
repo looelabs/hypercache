@@ -503,6 +503,7 @@ Every critical setting in `hypercache-agent.toml` and `hypercache-controller.tom
 | `node_gc_secs` | -- | `600` | Controller: forget nodes that have not sent a heartbeat for this long. |
 | `p2p_preload_enabled` | -- | `false` | Enable 1/N origin pull + peer-to-peer chunk exchange during fleet preload. |
 | `metrics_enabled` | -- | `false` | Enable Prometheus HTTP exporter on `metrics_port` (`9110`). |
+| `smart_poll_secs` | -- | `60` | How often to read the SMART health of the NVMe drives under the cache into the metrics, while the exporter is on. `0` = never. Needs root or CAP_SYS_ADMIN. |
 
 ---
 
@@ -886,7 +887,25 @@ hypercache_storage_utilization_percent
 hypercache_storage_used_bytes
 hypercache_cached_objects_count
 hypercache_evictions_total
+
+# Lookups, Drive Wear & Drive Health
+hypercache_locate_duration_seconds          # histogram: hit, miss, ingest
+hypercache_cache_hits_by_tier_total
+hypercache_bytes_written_total              # by tier, device, disk, source
+hypercache_removed_bytes_total              # by reason, source, read_after_write
+hypercache_drive_percentage_used            # and the other hypercache_drive_* SMART series
+hypercache_drive_io_read_bytes_total        # kernel I/O counters per drive: throughput, IOPS, latency, queue depth
+
+# Write-Back, Space & Build
+hypercache_pending_upload_bytes             # written, not yet in the backend
+hypercache_pending_upload_oldest_seconds
+hypercache_backend_uploads_total            # by backend, result
+hypercache_device_free_bytes                # and _reclaiming_bytes, _reserve_bytes
+hypercache_allocation_waits_total           # and _failures_total
+hypercache_build_info                       # version
 ```
+
+Grafana also loads ten alert rules (daemon down, failed or stuck checkpoint uploads, writes failing for space, NVMe drive health); add a contact point under Alerting to be notified. The "Drive Wear & Health" dashboard row shows drive writes per day against the rated DWPD, and how much evicted data was never read. [ARCHITECTURE.md section 6.1](ARCHITECTURE.md#61-prometheus-metrics-reference) lists every series and its labels.
 
 ---
 

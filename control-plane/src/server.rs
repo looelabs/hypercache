@@ -14,7 +14,7 @@ use crate::discovery::DiscoveredDevice;
 use crate::ingestion::IngestionEngine;
 use crate::metadata::MetadataStore;
 use crate::protocol::{ChunkDescriptor, Request, Response, StorageTier, SyncStatus};
-use crate::telemetry::{TelemetryCollector, TelemetryEvent};
+use crate::telemetry::{TelemetryCollector, TelemetryEvent, WriteSource};
 
 /// Maximum size of one newline-delimited IPC request (protects the daemon from unbounded reads)
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
@@ -27,6 +27,13 @@ pub struct Server {
     ingestion: IngestionEngine,
     telemetry: TelemetryCollector,
     devices: Vec<DiscoveredDevice>,
+}
+
+/// How a locate was answered, for the latency histogram.
+enum LocateResult {
+    Hit,
+    Miss,
+    Ingested,
 }
 
 fn now_ts() -> String {
@@ -390,6 +397,15 @@ impl Server {
         });
     }
 
+    /// Counts the bytes a client wrote for a staged write, when it is committed. The daemon never
+    /// sees those writes (the client writes the drive directly), so the committed layout is the
+    /// measure. A staged write that is discarded or expires is not counted.
+    fn record_committed_writes(&self, layout: &[ChunkDescriptor], source: WriteSource) {
+        for c in layout {
+            self.telemetry.state.record_write(c.tier, &c.device, source, c.length);
+        }
+    }
+
     async fn handle_locate(
         &self,
         uri: &str,
@@ -398,6 +414,25 @@ impl Server {
         pinned: bool,
         t_start: Instant,
     ) -> Response {
+        let (response, result) = self.locate_inner(uri, auto_ingest, tier, pinned, t_start).await;
+        let histogram = match result {
+            LocateResult::Hit => &self.telemetry.state.locate_hit,
+            LocateResult::Miss => &self.telemetry.state.locate_miss,
+            LocateResult::Ingested => &self.telemetry.state.locate_ingest,
+        };
+        histogram.observe(t_start.elapsed());
+        response
+    }
+
+    async fn locate_inner(
+        &self,
+        uri: &str,
+        auto_ingest: bool,
+        tier: Option<crate::protocol::StorageTier>,
+        pinned: bool,
+        t_start: Instant,
+    ) -> (Response, LocateResult) {
+        let miss = |r: Response| (r, LocateResult::Miss);
         match self.metadata.get_layout(uri).await {
             // Being written and not committed: its chunks may be unwritten, so it is a miss, with
             // the status saying why. No layout, and no auto-ingest, which would replace the
@@ -405,23 +440,30 @@ impl Server {
             Ok(Some(meta)) if meta.sync_status == Some(SyncStatus::Staged) => {
                 self.record_event("CACHE_MISS", "MISS", uri, 0, &[], t_start);
                 // The generation lets the writer that staged it clean up only its own write
-                Response::miss()
-                    .with_sync_status(Some(SyncStatus::Staged))
-                    .with_generation(meta.generation)
+                miss(
+                    Response::miss()
+                        .with_sync_status(Some(SyncStatus::Staged))
+                        .with_generation(meta.generation),
+                )
             }
             Ok(Some(meta)) => {
                 if pinned && !meta.pinned {
                     let _ = self.metadata.set_pinned(uri, true).await;
                 }
                 self.record_event("CACHE_HIT", "HIT", uri, meta.object_size, &meta.chunk_layout, t_start);
-                Response::hit(meta.object_size, meta.chunk_size, meta.chunk_layout)
-                    .with_generation(meta.generation)
-                    .with_sync_status(meta.sync_status)
+                self.telemetry.state.record_hit_tier(&meta.chunk_layout);
+                self.metadata.note_read(uri, meta.generation);
+                (
+                    Response::hit(meta.object_size, meta.chunk_size, meta.chunk_layout)
+                        .with_generation(meta.generation)
+                        .with_sync_status(meta.sync_status),
+                    LocateResult::Hit,
+                )
             }
             Ok(None) => {
                 self.record_event("CACHE_MISS", "MISS", uri, 0, &[], t_start);
                 if !auto_ingest {
-                    return Response::miss();
+                    return miss(Response::miss());
                 }
                 info!("Cache miss for {}, triggering auto-ingestion...", uri);
                 // Concurrent locates for the same URI share one ingest
@@ -430,17 +472,22 @@ impl Server {
                         if !hit {
                             self.record_event("INGESTION", "INGESTED", uri, obj.object_size, &obj.layout, t_start);
                         }
-                        Response::hit(obj.object_size, obj.chunk_size, obj.layout).with_generation(obj.generation)
+                        // The locate that asked for the ingest is the reader
+                        self.metadata.note_read(uri, obj.generation);
+                        (
+                            Response::hit(obj.object_size, obj.chunk_size, obj.layout).with_generation(obj.generation),
+                            LocateResult::Ingested,
+                        )
                     }
                     Err(e) => {
                         error!("Ingestion error for {}: {:#}", uri, e);
-                        Response::error(format!("Ingestion failed: {:#}", e))
+                        miss(Response::error(format!("Ingestion failed: {:#}", e)))
                     }
                 }
             }
             Err(e) => {
                 error!("Metadata query error for {}: {}", uri, e);
-                Response::error(format!("Metadata query error: {}", e))
+                miss(Response::error(format!("Metadata query error: {}", e)))
             }
         }
     }
@@ -585,6 +632,7 @@ impl Server {
         if let Err(e) = self.ingestion.striper().sync_chunks(&layout).await {
             return Response::error(format!("Failed to flush staged data to stable storage: {:#}", e));
         }
+        self.record_committed_writes(&layout, WriteSource::Checkpoint);
 
         // Verify end-to-end integrity when the client supplied a digest
         if let Some(expected) = sha256.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -694,6 +742,7 @@ impl Server {
                 return Response::error(format!("Failed to flush staged data to stable storage: {:#}", e));
             }
         }
+        self.record_committed_writes(&meta.chunk_layout, WriteSource::KvCache);
         // With a digest, the daemon hashes the staged data itself and records its own CRCs. Any
         // CRCs the client also sent must then agree with what is really on the device.
         let mut chunk_checksums = chunk_checksums;
@@ -1301,10 +1350,89 @@ mod tests {
             ..Config::default()
         };
         extra(&mut config);
-        let metadata = MetadataStore::new(10 * 1024 * 1024 * 1024, None, None);
-        let ingestion = IngestionEngine::new(config.clone(), metadata.clone(), None);
+        // As in the daemon, the metadata store and the server report to the same metrics
         let telemetry = TelemetryCollector::new("127.0.0.1", 9110, false);
+        let metadata = MetadataStore::new(10 * 1024 * 1024 * 1024, Some(telemetry.state.clone()), None);
+        let ingestion = IngestionEngine::new(config.clone(), metadata.clone(), None);
         (Server::new(config, metadata, ingestion, telemetry, vec![]), test_dir)
+    }
+
+    fn written(server: &Server) -> Vec<(&'static str, &'static str, u64)> {
+        server
+            .telemetry
+            .state
+            .bytes_written
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|((tier, _, source), b)| (*tier, *source, *b))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn test_writes_are_counted_by_who_wrote_them() {
+        let (server, dir) = nvme_server("wear", 32, |config| config.authoritative_backend = "nfs".to_string());
+        let t = Instant::now();
+        let data = vec![7u8; 2 * 1024 * 1024 + 5];
+
+        // A checkpoint (write-back) and a KV block (local only), both written by the client
+        for (uri, local_only) in [
+            ("hypercache://ckpt/a.pt", false),
+            ("hypercache://kv_cache/m/0.kv", true),
+        ] {
+            let staged = server
+                .handle_stage_write(uri, data.len() as u64, None, false, false, false, t)
+                .await;
+            let layout = staged.chunk_layout.unwrap();
+            // Nothing counts until the write is committed: a discarded write never is
+            assert!(written(&server)
+                .iter()
+                .all(|(_, s, _)| *s != if local_only { "kv_cache" } else { "checkpoint" }));
+            write_staged(&server, &layout, &data).await;
+            let committed = if local_only {
+                server
+                    .handle_commit_local_only(uri, staged.generation, None, None, t)
+                    .await
+            } else {
+                server.handle_commit_write(uri, None, false, t).await
+            };
+            assert_eq!(committed.status, crate::protocol::ResponseStatus::WriteCommitted);
+        }
+
+        // An ingest, written by the daemon
+        std::fs::write(dir.join("model.bin"), vec![1u8; 3 * 1024 * 1024]).unwrap();
+        let uri = format!("file://{}", dir.join("model.bin").display());
+        let r = server.handle_locate(&uri, true, None, false, t).await;
+        assert_eq!(r.status, crate::protocol::ResponseStatus::Hit);
+
+        let n = data.len() as u64;
+        assert_eq!(
+            written(&server),
+            vec![
+                ("nvme", "checkpoint", n),
+                ("nvme", "ingest", 3 * 1024 * 1024),
+                ("nvme", "kv_cache", n)
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_locate_records_its_latency_and_the_hit_tier() {
+        let (server, dir) = nvme_server("lat", 16, |config| config.authoritative_backend = "nfs".to_string());
+        let t = Instant::now();
+        std::fs::write(dir.join("w.bin"), vec![2u8; 1024 * 1024]).unwrap();
+        let uri = format!("file://{}", dir.join("w.bin").display());
+        let m = &server.telemetry.state;
+        server.handle_locate("hypercache://absent", false, None, false, t).await; // miss
+        server.handle_locate(&uri, true, None, false, t).await; // ingest
+        server.handle_locate(&uri, false, None, false, t).await; // hit
+        server.handle_locate(&uri, false, None, false, t).await; // hit
+        assert_eq!(m.locate_miss.count(), 1);
+        assert_eq!(m.locate_ingest.count(), 1);
+        assert_eq!(m.locate_hit.count(), 2);
+        assert_eq!(m.hits_nvme.load(std::sync::atomic::Ordering::Relaxed), 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     async fn write_staged(_server: &Server, layout: &[ChunkDescriptor], data: &[u8]) {
@@ -1637,6 +1765,10 @@ mod tests {
         assert!(synced, "write-back was not resumed");
         assert_eq!(std::fs::read(dir.join("resumed.pt")).unwrap(), data);
         assert_eq!(server.resume_pending_writebacks().await, 0);
+        // The background upload is counted, with its size and time
+        let uploads = server.telemetry.state.uploads.lock().unwrap().clone();
+        assert_eq!(uploads[&("nfs", "ok")], (1, data.len() as u64));
+        assert_eq!(server.telemetry.state.upload_nfs.count(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1656,6 +1788,14 @@ mod tests {
             Some(SyncStatus::SyncFailed)
         );
         assert_eq!(server.metadata().list_dirty_entries().await.len(), 1);
+        let uploads = server.telemetry.state.uploads.lock().unwrap().clone();
+        assert_eq!(uploads[&("nfs", "failed")], (1, 4096));
+        assert!(!uploads.contains_key(&("nfs", "ok")));
+        assert_eq!(
+            server.telemetry.state.upload_nfs.count(),
+            0,
+            "failed uploads are not timed"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

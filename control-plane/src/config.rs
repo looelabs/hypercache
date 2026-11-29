@@ -207,6 +207,11 @@ pub struct Config {
     #[serde(default = "default_staged_write_timeout_secs")]
     pub staged_write_timeout_secs: u64,
 
+    /// How often to read the SMART health of the NVMe drives under the cache into the Prometheus
+    /// metrics, in seconds (0 = never). Only while the metrics exporter is on.
+    #[serde(default = "default_smart_poll_secs")]
+    pub smart_poll_secs: u64,
+
     /// Controller only: let loopback / controller-host connections skip token authentication.
     /// Disable when the controller sits behind a local proxy or sidecar (all traffic then
     /// appears to come from 127.0.0.1).
@@ -576,6 +581,10 @@ fn default_staged_write_timeout_secs() -> u64 {
     1800
 }
 
+fn default_smart_poll_secs() -> u64 {
+    60
+}
+
 fn default_true() -> bool {
     true
 }
@@ -670,6 +679,7 @@ impl Default for Config {
             reclaim_grace_secs: default_reclaim_grace_secs(),
             reclaim_reserve_percent: default_reclaim_reserve_percent(),
             staged_write_timeout_secs: default_staged_write_timeout_secs(),
+            smart_poll_secs: default_smart_poll_secs(),
             allow_local_admin_bypass: true,
             node_gc_secs: default_node_gc_secs(),
             client_gid: None,

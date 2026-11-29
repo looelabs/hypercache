@@ -300,6 +300,17 @@ scrape_configs:
 - `hypercache_storage_used_bytes`: Total cached bytes in the NVMe pool.
 - `hypercache_s3_egress_bytes_saved_total`: Cumulative egress data avoided.
 - `hypercache_gpu_idle_time_saved_seconds`: Cumulative GPU idle time saved.
+- `hypercache_locate_duration_seconds`: Locate latency histogram, by hit, miss and ingest.
+- `hypercache_bytes_written_total`: Bytes written to each drive, by source (ingest, checkpoint, KV cache, replica).
+- `hypercache_removed_bytes_total`: Bytes that left the cache, by reason and whether they were read after being written.
+- `hypercache_drive_*`: NVMe SMART health per drive: life used, writes, temperature, spare, media errors.
+- `hypercache_drive_io_*`: the kernel's I/O counters per drive: throughput, IOPS, latency, queue depth.
+- `hypercache_pending_upload_bytes`, `hypercache_backend_uploads_total`: checkpoints not yet in the backend, and uploads by result.
+- `hypercache_device_free_bytes`, `hypercache_allocation_waits_total`: free space per device, and writes that waited for it.
+
+The full list is in [ARCHITECTURE.md section 6.1](ARCHITECTURE.md#61-prometheus-metrics-reference). The Grafana dashboard's "Drive Wear & Health" row shows drive writes per day and the share of cached data that was never read. Reading SMART needs the daemon to run as root (or with CAP_SYS_ADMIN).
+
+Grafana also loads alert rules from `configs/grafana/provisioning/alerting/`: daemon down, a failed or stuck checkpoint upload, writes failing for space, and NVMe drive health. They show under Alerting in Grafana; add a contact point there to be notified.
 
 ---
 

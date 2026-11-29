@@ -33,6 +33,7 @@ For full system requirements, configuration guides (`hypercache-agent.toml` and 
 | [`src/controller/mod.rs`](src/controller/mod.rs) | Central Cluster Controller (`:9120`), `FleetRegistry`, consistent-hash sharding, and parallel node dispatch. |
 | [`src/fleet.rs`](src/fleet.rs) | Client functions for `hypercache-admin` fleet management commands. |
 | [`src/telemetry.rs`](src/telemetry.rs) | Prometheus metrics collector and optional HTTP exporter (`:9110/metrics`). |
+| [`src/smart.rs`](src/smart.rs) | Reads the NVMe SMART health log of the drives under the cache (read-only admin ioctl) for the drive health metrics. |
 | [`src/bench.rs`](src/bench.rs) | Multi-threaded hardware DMA benchmark runner and SHA-256 verification suite. |
 
 ---

@@ -75,6 +75,7 @@ hypercache-poc/
 │   │   ├── server.rs           # UDS server (bounded requests), commit/sha256 verification, write-back retry & recovery
 │   │   ├── auth.rs             # Constant-time Bearer token validation shared by controller and agent
 │   │   ├── telemetry.rs        # Prometheus metrics collector and optional HTTP exporter
+│   │   ├── smart.rs            # NVMe SMART health log reads for the drive health metrics
 │   │   ├── agent_server.rs     # Worker Node Agent HTTP server (port 9115), streaming P2P/replica, heartbeat loop
 │   │   ├── fleet.rs            # CLI client functions for fleet administration commands
 │   │   ├── bench.rs            # `hypercache bench` end-to-end benchmark (explicit synthetic opt-in)
@@ -348,6 +349,7 @@ Leave committing, merging, tagging and pushing to the maintainer unless they exp
 | `metrics_enabled` | bool | `false` | Enable Prometheus HTTP exporter (off by default) |
 | `metrics_bind_address` | string | `"127.0.0.1"` | IP to bind Prometheus metrics exporter on |
 | `metrics_port` | integer | `9110` | Port for Prometheus metrics exporter |
+| `smart_poll_secs` | integer | `60` | SMART poll interval for the NVMe drives under the cache devices, while metrics are on (0 = never). Read-only Get Log Page through the NVMe admin ioctl (`smart.rs`); a failed read shows as `hypercache_drive_health_up 0` |
 | `agent_enabled` | bool | `false` | Enable Node Agent Fleet API (off by default) |
 | `agent_bind_address` | string | `"0.0.0.0"` | IP to bind Node Agent Fleet API on |
 | `agent_http_port` | integer | `9115` | Port for Node Agent Fleet API |

@@ -300,6 +300,8 @@ hypercache_local_metadata_latency_us    # In-memory Moka metadata latency in mic
 hypercache_remote_metadata_latency_us   # Remote S3 TLS/HTTP metadata latency in microseconds (~37 ms)
 hypercache_local_ttfb_us                # Time-to-first-byte from local SSD (~2.0 ms)
 hypercache_hit_ratio_percent            # Percentage of requests served from local cache
+# bandwidth, remote latency and TTFB are reported by `hypercache bench`, or by a client that calls
+# record_telemetry(); normal reads do not update them. Use hypercache_locate_duration_seconds below.
 
 # ----------------------------------------------------------------------
 # 2. Cost Savings & Cloud ROI
@@ -317,7 +319,104 @@ hypercache_storage_utilization_percent  # Storage capacity utilization gauge (0 
 hypercache_active_devices_count         # Number of active striped block devices in pool
 hypercache_cached_objects_count         # Active models maintained in Moka metadata
 hypercache_evictions_total              # Count of objects reclaimed by W-TinyLFU eviction
+
+# ----------------------------------------------------------------------
+# 4. Lookups and Hits by Tier
+# ----------------------------------------------------------------------
+hypercache_locate_duration_seconds      # Histogram of locate time, label result: hit, miss, ingest
+                                        # (a miss the daemon fetched before answering)
+hypercache_cache_hits_by_tier_total     # Hits by the tier the object is on, label tier: ram, nvme, mixed
+
+# ----------------------------------------------------------------------
+# 5. Drive Wear: What HyperCache Writes and Whether It Was Worth It
+# ----------------------------------------------------------------------
+hypercache_bytes_written_total          # Bytes written to the cache, labels tier (nvme, ram),
+                                        # device (the drive, partition or arena file; "shm" for all
+                                        # RAM chunks), disk (the NVMe drive under it, "" if unknown)
+                                        # and source: ingest, checkpoint, kv_cache or replica.
+                                        # Checkpoint and kv_cache writes count when they commit.
+hypercache_removed_objects_total        # Objects that left the cache, and their bytes, by reason:
+hypercache_removed_bytes_total          #   capacity (metadata cache full), space (drive space
+                                        #   reclaimed), explicit (evict), replaced (overwritten),
+                                        #   expired (staged write never committed); source as above
+                                        #   (staged for an uncommitted write); and read_after_write:
+                                        #   yes, no, or unknown (restored after a restart)
+
+# ----------------------------------------------------------------------
+# 6. Drive Health (NVMe SMART, polled every smart_poll_secs; labels disk and model)
+# ----------------------------------------------------------------------
+hypercache_drive_health_up              # 1 if the last SMART read worked (needs root or CAP_SYS_ADMIN)
+hypercache_drive_capacity_bytes         # Drive size
+hypercache_drive_data_written_bytes_total # Host writes the drive has counted over its life (all writers)
+hypercache_drive_data_read_bytes_total  # Host reads the drive has counted over its life
+hypercache_drive_percentage_used        # Rated endurance used, the drive's own estimate (can pass 100)
+hypercache_drive_available_spare_percent / _threshold_percent
+hypercache_drive_critical_warning       # NVMe critical warning bits, 0 when healthy
+hypercache_drive_temperature_celsius
+hypercache_drive_media_errors_total
+hypercache_drive_unsafe_shutdowns_total
+hypercache_drive_power_on_hours
+
+# ----------------------------------------------------------------------
+# 7. Drive I/O (the kernel's per-disk counters, read at each scrape; label disk)
+# ----------------------------------------------------------------------
+# Every process using the drive counts, including clients reading it directly, which the daemon
+# never sees. rate() of the _seconds_total series gives latency (divide by the I/O rate),
+# utilization (busy) and average queue depth (queue).
+hypercache_drive_io_reads_total / _writes_total
+hypercache_drive_io_read_bytes_total / _write_bytes_total / _discard_bytes_total
+hypercache_drive_io_read_time_seconds_total / _write_time_seconds_total
+hypercache_drive_io_busy_seconds_total
+hypercache_drive_io_queue_seconds_total
+hypercache_drive_io_in_flight
+
+# ----------------------------------------------------------------------
+# 8. Write-Back to the Backend
+# ----------------------------------------------------------------------
+hypercache_cached_objects_by_state      # Objects and bytes in the cache by state: clean (ingested),
+hypercache_cached_bytes_by_state        #   staged, committed (upload queued), syncing_backend,
+                                        #   synced_backend, sync_failed, replica_committed, local_only
+hypercache_pending_upload_objects       # Written to the cache, not yet in the backend (committed,
+hypercache_pending_upload_bytes         #   syncing or failed); these can't be evicted
+hypercache_pending_upload_oldest_seconds # Age of the oldest of them (0 when none)
+hypercache_backend_uploads_total        # Uploads by backend (s3, nfs) and result (ok, failed),
+hypercache_backend_upload_bytes_total   #   retries included
+hypercache_backend_upload_duration_seconds # Histogram of successful uploads, by backend
+
+# ----------------------------------------------------------------------
+# 9. Space and Reclaim (label device; tier nvme, or ram for device="shm")
+# ----------------------------------------------------------------------
+hypercache_device_capacity_bytes
+hypercache_device_free_bytes            # Allocatable now
+hypercache_device_reclaiming_bytes      # Freed, still in the reclaim grace period
+hypercache_device_reserve_bytes         # Kept free ahead of need (reclaim_reserve_percent)
+hypercache_pinned_objects / hypercache_pinned_bytes
+hypercache_allocation_waits_total       # Writes that waited for freed space, and for how long
+hypercache_allocation_wait_seconds_total
+hypercache_allocation_failures_total    # Writes that failed for lack of space
+
+# ----------------------------------------------------------------------
+# 10. Build
+# ----------------------------------------------------------------------
+hypercache_build_info{version}          # Always 1
+hypercache_start_time_seconds           # When the daemon started (Unix time)
 ```
+
+**Alert rules.** `configs/grafana/provisioning/alerting/hypercache_alerts.yaml` ships ten Grafana
+alert rules, loaded with the dashboard: daemon down, a failed checkpoint upload, writes waiting over
+30 minutes for the backend, writes failing for lack of space, and, for each NVMe drive, a critical
+warning, spare at its threshold, new media errors, over 70 C, past 90% of rated life, and SMART not
+readable. They appear in Grafana under Alerting. To be notified, add a contact point and set it on
+the default notification policy.
+
+The wear series answer two questions. **Is caching wearing the drives for nothing?** The share of
+bytes evicted for capacity or space with `read_after_write="no"` is data written to NAND and never
+read back: a large share means RAM-first admission (write to RAM, promote to NVMe only on a second
+access) would save those writes. **How fast are the drives wearing?** Drive writes per day is
+`increase(hypercache_drive_data_written_bytes_total[1d]) / hypercache_drive_capacity_bytes`, to set
+against the drive's rated DWPD. Dividing the drive's counted writes by HyperCache's
+`bytes_written_total{tier="nvme"}` for the same disk shows how much else writes to it. Drive serial
+numbers are not exported. The Grafana dashboard has a row for each of these.
 
 ### 6.2. Multi-Node GPU Cluster Scraping Architecture
 
