@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
+
+Safety release: HyperCache no longer overwrites drives that hold other data, and no longer loses or
+serves half-written checkpoints. Auto discovery uses only blank drives, its own (now marked with a
+4 KiB ownership marker) or drives you allow it to erase, with the new `hypercache prepare-drive`.
+Checkpoints that fail part way are discarded instead of copied over the good backend copy, staged
+writes that are never committed expire, pinned and not-yet-uploaded objects can no longer be
+evicted, and the RAM tier recovers correctly after a reboot or crash. Minor release, for the new
+command and config keys.
+
+Upgrade notes:
+- Drives: see the note under "Added". Auto discovery refuses a drive holding data it didn't write;
+  `hypercache inspect` shows which drives it will use and why it skips the others.
+- `locate` answers MISS (with `sync_status` `"STAGED"`) for an object that is still being written,
+  where it used to answer HIT with the partial layout.
+- Python client: a `hypercache://` write that raises, or is never closed, is discarded rather than
+  committed; `close()` raises `IOError` when the commit fails; `read()` returns `bytes`.
+- Staged writes are dropped when the daemon restarts, and after `staged_write_timeout_secs`
+  (default 30 minutes) without a write. Objects that existed only in RAM and never reached the
+  backend are gone after a reboot, and are now logged as errors.
 
 ### Added
 - Auto discovery refuses a drive that holds data HyperCache didn't write, and leaves it untouched.
