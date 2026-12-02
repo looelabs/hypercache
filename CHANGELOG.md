@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A write to a full drive could fail with "capacity exhausted" right after freeing enough space for
+  it (the known issue in 0.13.0). Under pressure the daemon evicted the least recently used objects
+  until enough bytes were on their way back, but a block is allocated in one piece, and those bytes
+  were often in separate holes: two 2 MiB KV blocks freed apart can't hold a 4 MiB chunk. Space
+  evicted after the first wait came back too late, so the write failed and the client got an error.
+  Now the daemon picks one contiguous stretch of the drive that fits the request and evicts only the
+  objects in it, choosing the stretch whose most recently used object was used longest ago, and
+  preferring space already on its way back over evicting anything. When nothing can fit, the write
+  now fails at once instead of evicting objects that can't help and waiting a grace period.
+- A write of several chunks to a full drive waited a full `reclaim_grace_secs` for each chunk, since
+  each eviction made room for one chunk only. Ingests and staged writes now pass the object's size
+  to the allocator, and the first wait also makes room for the object's later chunks on that drive
+  (up to 256 per wait), so a large write waits about one grace period. The NFS and S3 fetchers pass
+  the expected size (file size, HEAD or Content-Length) to their per-chunk callback for this.
+- `reclaim_reserve_percent` counted free and reclaiming bytes, wherever they were. Holes smaller than
+  a chunk (for example 2 MiB KV blocks between 4 MiB chunks) added up to the reserve while no chunk
+  fit in them, so the reserve stopped evicting and writes waited anyway. It now counts only space in
+  runs a whole chunk (`chunk_size_bytes`) fits in, and tops up by evicting the coldest chunk-sized
+  runs.
+
 ## 0.13.0
 
 Observability release: HyperCache now reports how much it writes to each NVMe drive and why, how

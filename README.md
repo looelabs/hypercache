@@ -493,7 +493,7 @@ Every critical setting in `hypercache-agent.toml` and `hypercache-controller.tom
 | `nfs_mount_path` | -- | `"/mnt/nfs"` | Root mount path for NFS / POSIX shared filesystem backend. |
 | `nfs_allowed_paths` | -- | `[]` | Extra directories `file://` / `nfs://` URIs may access. Anything outside `nfs_mount_path` and these roots is rejected. |
 | `reclaim_grace_secs` | -- | `30` | Seconds freed blocks are held before reuse, so readers holding an old layout never see another object's bytes. This also applies when a drive is full: a write waits up to this long for space freed by eviction, then fails. |
-| `reclaim_reserve_percent` | -- | `5` | Percent of each NVMe drive kept free ahead of need (0 = off, max 50). The least recently used clean, unpinned objects are evicted early, so writes to a full drive rarely wait for the grace period. |
+| `reclaim_reserve_percent` | -- | `5` | Percent of each NVMe drive kept free ahead of need (0 = off, max 50). Only space a whole chunk fits in counts. The least recently used clean, unpinned objects are evicted early, so writes to a full drive rarely wait for the grace period. |
 | `write_through_enabled` | -- | `false` | `false` = async Write-Back; `true` = synchronous Write-Through to S3/NFS. |
 | `staged_write_timeout_secs` | -- | `1800` | A staged write (a checkpoint being written) not committed within this many seconds of its last write is removed, files included. `0` = never. |
 | `peer_replication_factor` | -- | `1` | Set to `2` to enable $k=2$ peer checkpoint replication on `CommitWrite`. |

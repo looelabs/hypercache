@@ -71,6 +71,19 @@ impl Striper {
         Ok(self.config.block_devices[(start + chunk_idx) % num_devices].clone())
     }
 
+    /// Lengths of the chunks after `chunk_idx` (up to `end_idx`, exclusive) that go to the same
+    /// device as `chunk_idx`, given each chunk's length. Chunks go round robin, so that is every
+    /// `num_devices`-th one. Capped, since only a batch is planned per wait.
+    fn upcoming_on_device(&self, chunk_idx: usize, end_idx: usize, chunk_len: impl Fn(usize) -> u64) -> Vec<u64> {
+        let step = self.config.block_devices.len().max(1);
+        (chunk_idx + step..end_idx)
+            .step_by(step)
+            .take(crate::metadata::MAX_LOOKAHEAD_CHUNKS)
+            .map(chunk_len)
+            .filter(|&l| l > 0)
+            .collect()
+    }
+
     fn open_device(&self, device: &str) -> Result<Arc<File>> {
         let mut files = self.device_files.lock().unwrap();
         if let Some(f) = files.get(device) {
@@ -154,7 +167,10 @@ impl Striper {
 
         let mut layout = Vec::with_capacity(num_chunks);
         for (chunk_idx, slice) in data.chunks(chunk_size).enumerate() {
-            match self.stripe_single_chunk(uri, chunk_idx, slice, target_tier).await {
+            match self
+                .stripe_object_chunk(uri, chunk_idx, slice, target_tier, Some(total_len as u64))
+                .await
+            {
                 Ok(desc) => layout.push(desc),
                 Err(e) => {
                     self.metadata.release_unpublished(&layout).await;
@@ -232,12 +248,18 @@ impl Striper {
             let chunk_len = (start + chunk_size).min(size_bytes) - start;
             let allocated = async {
                 let device_path = self.device_for_chunk(uri, start_chunk_idx + local_idx)?;
+                let upcoming =
+                    self.upcoming_on_device(start_chunk_idx + local_idx, start_chunk_idx + num_chunks, |i| {
+                        let start = (i - start_chunk_idx) as u64 * chunk_size;
+                        (start + chunk_size).min(size_bytes) - start
+                    });
                 let offset = self
                     .metadata
-                    .allocate_chunk_offset_for(
+                    .allocate_chunk_offset_ahead(
                         Some(uri),
                         &device_path,
                         chunk_len,
+                        &upcoming,
                         self.config.device_start_offset_bytes,
                     )
                     .await?;
@@ -267,8 +289,27 @@ impl Striper {
         chunk_data: &[u8],
         target_tier: Option<StorageTier>,
     ) -> Result<ChunkDescriptor> {
-        self.stripe_single_chunk_from(uri, chunk_idx, chunk_data, target_tier, WriteSource::Ingest)
+        self.stripe_object_chunk(uri, chunk_idx, chunk_data, target_tier, None)
             .await
+    }
+
+    /// `stripe_single_chunk` for one chunk of an object of `object_size` bytes, when known. If the
+    /// device is full, the wait for this chunk also makes room for the object's later chunks.
+    pub async fn stripe_object_chunk(
+        &self,
+        uri: &str,
+        chunk_idx: usize,
+        chunk_data: &[u8],
+        target_tier: Option<StorageTier>,
+        object_size: Option<u64>,
+    ) -> Result<ChunkDescriptor> {
+        let desc = self
+            .write_single_chunk(uri, chunk_idx, chunk_data, target_tier, object_size)
+            .await?;
+        if let Some(m) = self.metadata.metrics() {
+            m.record_write(desc.tier, &desc.device, WriteSource::Ingest, desc.length);
+        }
+        Ok(desc)
     }
 
     /// `stripe_single_chunk`, counting the bytes written under `source` in the wear metrics.
@@ -280,7 +321,9 @@ impl Striper {
         target_tier: Option<StorageTier>,
         source: WriteSource,
     ) -> Result<ChunkDescriptor> {
-        let desc = self.write_single_chunk(uri, chunk_idx, chunk_data, target_tier).await?;
+        let desc = self
+            .write_single_chunk(uri, chunk_idx, chunk_data, target_tier, None)
+            .await?;
         if let Some(m) = self.metadata.metrics() {
             m.record_write(desc.tier, &desc.device, source, desc.length);
         }
@@ -293,6 +336,7 @@ impl Striper {
         chunk_idx: usize,
         chunk_data: &[u8],
         target_tier: Option<StorageTier>,
+        object_size: Option<u64>,
     ) -> Result<ChunkDescriptor> {
         let chunk_len = chunk_data.len() as u64;
 
@@ -315,12 +359,24 @@ impl Striper {
         }
 
         let device_path = self.device_for_chunk(uri, chunk_idx)?;
+        let upcoming = match object_size {
+            Some(size) => {
+                let chunk_size = self.config.chunk_size_bytes as u64;
+                let total = size.div_ceil(chunk_size) as usize;
+                self.upcoming_on_device(chunk_idx, total, |i| {
+                    let start = i as u64 * chunk_size;
+                    chunk_size.min(size.saturating_sub(start))
+                })
+            }
+            None => Vec::new(),
+        };
         let offset = self
             .metadata
-            .allocate_chunk_offset_for(
+            .allocate_chunk_offset_ahead(
                 Some(uri),
                 &device_path,
                 chunk_len,
+                &upcoming,
                 self.config.device_start_offset_bytes,
             )
             .await?;
@@ -403,6 +459,56 @@ mod tests {
                 assert_eq!(start_device(&uri, num_devices), start_device(&uri, num_devices));
             }
         }
+    }
+
+    /// A staged write of several chunks to a full drive waits about one grace period, not one
+    /// per chunk: the first chunk's wait makes room for the rest.
+    #[tokio::test]
+    async fn test_staged_layout_on_full_drive_waits_once() {
+        let mib = 1024 * 1024;
+        let dev = "/tmp/hc-ahead-0.raw".to_string();
+        let config = Config {
+            block_devices: vec![dev.clone()],
+            chunk_size_bytes: mib as usize,
+            ..Config::default()
+        };
+        let metadata = MetadataStore::new(1 << 30, None, None);
+        let grace = std::time::Duration::from_millis(300);
+        metadata.set_reclaim_grace(grace);
+        let start = config.device_start_offset_bytes;
+        metadata
+            .register_device_capacities(&[crate::discovery::DiscoveredDevice {
+                path: dev.clone(),
+                is_nvme: true,
+                is_virtual: false,
+                is_partition: false,
+                is_rotational: false,
+                size_bytes: start + 4 * mib,
+                model: None,
+                existing_fs: None,
+                numa_node: Some(0),
+                claim: Default::default(),
+            }])
+            .await;
+        let striper = Striper::new(config, metadata.clone(), None);
+        for i in 0..4 {
+            let uri = format!("hypercache://old{i}");
+            let layout = striper
+                .allocate_layout(&uri, mib, Some(StorageTier::Nvme))
+                .await
+                .unwrap();
+            metadata.save_layout(&uri, mib, mib as usize, layout).await.unwrap();
+        }
+
+        let started = std::time::Instant::now();
+        let layout = striper
+            .allocate_layout("hypercache://new", 3 * mib, Some(StorageTier::Nvme))
+            .await
+            .unwrap();
+        let took = started.elapsed();
+        assert_eq!(layout.len(), 3);
+        assert!(took >= grace, "reused space after {:?}", took);
+        assert!(took < grace * 2, "waited {:?}: one grace period per chunk", took);
     }
 
     #[tokio::test]
