@@ -324,13 +324,18 @@ impl S3Fetcher {
     pub async fn fetch_object_with_fallback(&self, uri: &str, allow_synthetic: bool) -> Result<Vec<u8>> {
         let collected = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<(usize, Vec<u8>)>::new()));
         let sink = std::sync::Arc::clone(&collected);
-        self.fetch_object_streaming(uri, self.config.chunk_size_bytes, allow_synthetic, move |idx, data| {
-            let sink = std::sync::Arc::clone(&sink);
-            async move {
-                sink.lock().await.push((idx, data));
-                Ok(())
-            }
-        })
+        self.fetch_object_streaming(
+            uri,
+            self.config.chunk_size_bytes,
+            allow_synthetic,
+            move |idx, data, _| {
+                let sink = std::sync::Arc::clone(&sink);
+                async move {
+                    sink.lock().await.push((idx, data));
+                    Ok(())
+                }
+            },
+        )
         .await?;
         let mut parts = std::sync::Arc::try_unwrap(collected)
             .map_err(|_| anyhow::anyhow!("chunk sink still shared"))?
@@ -352,7 +357,7 @@ impl S3Fetcher {
         on_chunk: F,
     ) -> Result<u64>
     where
-        F: Fn(usize, Vec<u8>) -> Fut,
+        F: Fn(usize, Vec<u8>, Option<u64>) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
         let (bucket, key) = self.parse_uri(uri);
@@ -375,7 +380,7 @@ impl S3Fetcher {
                         let start = idx * chunk;
                         let len = chunk.min(size - start);
                         let data = self.fetch_range(url_ref, path_ref, start, len).await?;
-                        on_chunk(idx as usize, data).await
+                        on_chunk(idx as usize, data, Some(size)).await
                     })
                     .buffer_unordered(parallel)
                     .try_collect::<Vec<()>>()
@@ -390,6 +395,8 @@ impl S3Fetcher {
 
         let failure = match req.send().await {
             Ok(r) if r.status().is_success() => {
+                // The expected size, as a hint for space planning only
+                let size_hint = r.content_length();
                 let mut stream = r.bytes_stream();
                 let mut buf = Vec::with_capacity(chunk_size);
                 let mut chunk_idx = 0usize;
@@ -406,7 +413,7 @@ impl S3Fetcher {
                         if buf.len() == chunk_size {
                             let full_chunk = std::mem::replace(&mut buf, Vec::with_capacity(chunk_size));
                             total_bytes += full_chunk.len() as u64;
-                            on_chunk(chunk_idx, full_chunk).await?;
+                            on_chunk(chunk_idx, full_chunk, size_hint).await?;
                             chunk_idx += 1;
                         }
                     }
@@ -414,7 +421,7 @@ impl S3Fetcher {
 
                 if !buf.is_empty() {
                     total_bytes += buf.len() as u64;
-                    on_chunk(chunk_idx, buf).await?;
+                    on_chunk(chunk_idx, buf, size_hint).await?;
                 }
 
                 info!("Successfully streamed {} bytes from S3 for {}", total_bytes, uri);
@@ -447,7 +454,7 @@ impl S3Fetcher {
         );
         let data = generate_synthetic_payload(uri, target_size);
         for (chunk_idx, slice) in data.chunks(chunk_size).enumerate() {
-            on_chunk(chunk_idx, slice.to_vec()).await?;
+            on_chunk(chunk_idx, slice.to_vec(), Some(data.len() as u64)).await?;
         }
         Ok(data.len() as u64)
     }

@@ -132,7 +132,7 @@ async fn multipart_upload_and_parallel_ranged_download_round_trip() {
     let parts: Arc<Mutex<BTreeMap<usize, Vec<u8>>>> = Arc::default();
     let sink = Arc::clone(&parts);
     let fetched = fetcher
-        .fetch_object_streaming(&uri, chunk as usize, false, move |idx, bytes| {
+        .fetch_object_streaming(&uri, chunk as usize, false, move |idx, bytes, _| {
             let sink = Arc::clone(&sink);
             async move {
                 assert!(
@@ -186,7 +186,7 @@ async fn missing_object_fails_without_synthetic_data() {
     // Even benchmark-looking keys must not fabricate data when synthetic is not allowed
     let uri = format!("s3://{}/models/benchmark/{}_8mb.bin", bucket, unique("missing"));
     let res = fetcher
-        .fetch_object_streaming(&uri, 4 * 1024 * 1024, false, |_, _| async { Ok(()) })
+        .fetch_object_streaming(&uri, 4 * 1024 * 1024, false, |_, _, _| async { Ok(()) })
         .await;
     assert!(res.is_err(), "missing object must be an error");
 }

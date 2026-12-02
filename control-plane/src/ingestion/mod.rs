@@ -51,6 +51,7 @@ impl IngestionEngine {
     pub fn new(config: Config, metadata: MetadataStore, ram_pool: Option<Arc<RamMemoryPool>>) -> Self {
         metadata.set_reclaim_grace(std::time::Duration::from_secs(config.reclaim_grace_secs));
         metadata.set_reclaim_reserve_percent(config.reclaim_reserve_percent);
+        metadata.set_allocation_unit(config.chunk_size_bytes as u64);
         let chunk_size = config.chunk_size_bytes;
         let authoritative_backend = config.authoritative_backend.clone();
         let allow_synthetic_globally = config.allow_synthetic_s3_fallback;
@@ -194,12 +195,14 @@ impl IngestionEngine {
             let striper = self.striper.clone();
             let uri_owned = uri.to_string();
             let chunks = Arc::clone(&chunks);
-            move |idx: usize, data: Vec<u8>| {
+            move |idx: usize, data: Vec<u8>, size_hint: Option<u64>| {
                 let striper = striper.clone();
                 let uri_c = uri_owned.clone();
                 let chunks = Arc::clone(&chunks);
                 async move {
-                    let desc = striper.stripe_single_chunk(&uri_c, idx, &data, target_tier).await?;
+                    let desc = striper
+                        .stripe_object_chunk(&uri_c, idx, &data, target_tier, size_hint)
+                        .await?;
                     chunks.lock().await.insert(idx, desc);
                     Ok(())
                 }

@@ -149,7 +149,7 @@ impl NfsPosixFetcher {
         on_chunk: F,
     ) -> Result<u64>
     where
-        F: Fn(usize, Vec<u8>) -> Fut,
+        F: Fn(usize, Vec<u8>, Option<u64>) -> Fut,
         Fut: std::future::Future<Output = Result<()>>,
     {
         use tokio::io::AsyncReadExt;
@@ -162,6 +162,8 @@ impl NfsPosixFetcher {
                 .with_context(|| format!("Failed to open NFS file {:?}", path))?;
             let mut chunk_idx = 0usize;
             let mut total_bytes = 0u64;
+            // The expected size, as a hint for space planning only: the file may still change.
+            let size_hint = file.metadata().await.ok().map(|m| m.len());
 
             loop {
                 let mut buf = vec![0u8; chunk_size];
@@ -178,7 +180,7 @@ impl NfsPosixFetcher {
                 }
                 buf.truncate(read_in_chunk);
                 total_bytes += read_in_chunk as u64;
-                on_chunk(chunk_idx, buf).await?;
+                on_chunk(chunk_idx, buf, size_hint).await?;
                 chunk_idx += 1;
             }
             Ok(total_bytes)
@@ -192,7 +194,7 @@ impl NfsPosixFetcher {
             );
             let data = generate_synthetic_payload(uri, target_size);
             for (chunk_idx, slice) in data.chunks(chunk_size).enumerate() {
-                on_chunk(chunk_idx, slice.to_vec()).await?;
+                on_chunk(chunk_idx, slice.to_vec(), Some(data.len() as u64)).await?;
             }
             Ok(data.len() as u64)
         } else {

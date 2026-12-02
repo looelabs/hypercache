@@ -18,8 +18,9 @@ use crate::telemetry::MetricsState;
 /// reader that resolved the old layout may still be in flight.
 pub const DEFAULT_RECLAIM_GRACE: Duration = Duration::from_secs(30);
 
-/// Upper bound on objects evicted to satisfy a single allocation under capacity pressure.
-const MAX_PRESSURE_EVICTIONS: usize = 64;
+/// How many of an object's later chunks a write under pressure makes room for in the same wait.
+/// Bounds the planning work; past it, the next chunk to wait plans the next batch.
+pub(crate) const MAX_LOOKAHEAD_CHUNKS: usize = 256;
 /// Slack on top of the grace period when an allocation waits for quarantined extents, so an extent
 /// quarantined at the start of the wait is certainly reusable before the wait gives up.
 const PRESSURE_WAIT_MARGIN: Duration = Duration::from_millis(100);
@@ -193,6 +194,16 @@ fn decode_bincode_manifest(bytes: &[u8]) -> Option<MetadataManifest> {
     })
 }
 
+/// What a stretch of a device holds, for planning space under pressure.
+#[derive(Clone, Copy)]
+enum RunPart {
+    Free,
+    /// Quarantined until this time
+    Back(Instant),
+    /// An evictable object, by index into the planner's object list
+    Object(usize),
+}
+
 #[derive(Debug, Clone)]
 struct QuarantinedExtent {
     released_at: Instant,
@@ -219,6 +230,9 @@ struct Inner {
     /// Share of each device, in percent, kept free or on its way back through the quarantine, so a
     /// full device rarely makes a write wait for the grace period (0 = no reserve).
     reclaim_reserve_percent: AtomicU64,
+    /// The largest single allocation (the stripe chunk size): reserve space counts only in runs
+    /// that can hold one.
+    allocation_unit: AtomicU64,
     /// When each object was last looked up, in Unix milliseconds. Kept in memory only: after a
     /// restart an object counts as last used when it was created. Picks pressure-eviction victims.
     last_access: Mutex<HashMap<String, i64>>,
@@ -283,6 +297,7 @@ impl MetadataStore {
             generation: AtomicU64::new(1),
             reclaim_grace_ms: AtomicU64::new(DEFAULT_RECLAIM_GRACE.as_millis() as u64),
             reclaim_reserve_percent: AtomicU64::new(0),
+            allocation_unit: AtomicU64::new(4 * 1024 * 1024),
             last_access: Mutex::new(HashMap::new()),
             staged_activity: Mutex::new(HashMap::new()),
             read_since_write: Mutex::new(HashMap::new()),
@@ -387,6 +402,14 @@ impl MetadataStore {
         self.inner
             .reclaim_reserve_percent
             .store(percent.min(MAX_RECLAIM_RESERVE_PERCENT), Ordering::Relaxed);
+    }
+
+    /// Sets the stripe chunk size, the largest single allocation. The reserve counts only space in
+    /// contiguous runs that can hold one.
+    pub fn set_allocation_unit(&self, bytes: u64) {
+        self.inner
+            .allocation_unit
+            .store(Self::align_up_4k(bytes.max(4096)), Ordering::Relaxed);
     }
 
     fn touch(&self, uri: &str) {
@@ -1189,8 +1212,24 @@ impl MetadataStore {
         length: u64,
         initial_offset: u64,
     ) -> Result<u64> {
+        self.allocate_chunk_offset_ahead(exclude_uri, device, length, &[], initial_offset)
+            .await
+    }
+
+    /// `allocate_chunk_offset_for`, told the lengths of the same object's later chunks on this
+    /// device (`upcoming`). If the device is full, the wait for this chunk also brings back space
+    /// for those (up to `MAX_LOOKAHEAD_CHUNKS`), so a large write waits about one grace period, not
+    /// one per chunk. Nothing is reserved: the later chunks still allocate on their own.
+    pub async fn allocate_chunk_offset_ahead(
+        &self,
+        exclude_uri: Option<&str>,
+        device: &str,
+        length: u64,
+        upcoming: &[u64],
+        initial_offset: u64,
+    ) -> Result<u64> {
         let offset = self
-            .allocate_or_wait(exclude_uri, device, length, initial_offset)
+            .allocate_or_wait(exclude_uri, device, length, upcoming, initial_offset)
             .await?;
         self.top_up_reserve(exclude_uri, device, initial_offset).await;
         Ok(offset)
@@ -1201,6 +1240,7 @@ impl MetadataStore {
         exclude_uri: Option<&str>,
         device: &str,
         length: u64,
+        upcoming: &[u64],
         initial_offset: u64,
     ) -> Result<u64> {
         let aligned_len = Self::align_up_4k(length.max(4096));
@@ -1212,7 +1252,14 @@ impl MetadataStore {
         };
         let started = Instant::now();
         let result = self
-            .allocate_under_pressure(exclude_uri, device, aligned_len, initial_offset, &mut last_err)
+            .allocate_under_pressure(
+                exclude_uri,
+                device,
+                aligned_len,
+                upcoming,
+                initial_offset,
+                &mut last_err,
+            )
             .await;
         if let Some(ref m) = self.inner.metrics {
             if result.as_ref().is_ok_and(|(_, waited)| *waited) || result.as_ref().is_err_and(|waited| *waited) {
@@ -1225,33 +1272,48 @@ impl MetadataStore {
         result.map(|(off, _)| off).map_err(|_| last_err)
     }
 
-    /// The slow path of `allocate_or_wait`: evicts, then waits for quarantined extents. Returns
-    /// whether it waited, both on success and on failure.
+    /// The slow path of `allocate_or_wait`: evicts the objects in one contiguous run of the device
+    /// that fits the request, then waits for that run to serve its grace period. Returns whether it
+    /// waited, both on success and on failure.
+    ///
+    /// Blocks are allocated in one piece, so freeing enough bytes is not enough: two separate
+    /// 2 MiB holes can't hold a 4 MiB chunk. Evicting by recency alone used to do exactly that
+    /// and then fail with the space it had just freed.
     async fn allocate_under_pressure(
         &self,
         exclude_uri: Option<&str>,
         device: &str,
         aligned_len: u64,
+        upcoming: &[u64],
         initial_offset: u64,
         last_err: &mut anyhow::Error,
     ) -> std::result::Result<(u64, bool), bool> {
-        // A wait costs a whole grace period, so make it count: bring back the full reserve, not
-        // just this one chunk.
-        let target = aligned_len.max(self.reserve_bytes(device));
         let deadline = Instant::now() + self.reclaim_grace() + PRESSURE_WAIT_MARGIN;
-        let mut evictions = 0;
+        let lengths: Vec<u64> = std::iter::once(aligned_len)
+            .chain(
+                upcoming
+                    .iter()
+                    .take(MAX_LOOKAHEAD_CHUNKS)
+                    .map(|l| Self::align_up_4k((*l).max(4096))),
+            )
+            .collect();
         let mut waited = false;
-        loop {
-            // Make sure enough space is on its way back on this device before waiting for it.
-            while self.quarantined_bytes_on(device) < target && evictions < MAX_PRESSURE_EVICTIONS {
-                evictions += 1;
-                if self
-                    .evict_least_recent_for_pressure(exclude_uri, device)
-                    .await
-                    .is_none()
-                {
-                    break;
-                }
+        // Replanned on every pass: another writer may have taken the run while this one waited.
+        // Once a run is evicted it plans again with no victims.
+        while let Some(victims) = self.plan_contiguous_space(exclude_uri, device, &lengths, initial_offset, deadline) {
+            let mut evicted = false;
+            for (uri, generation) in &victims {
+                evicted |= self.evict_for_pressure(uri, *generation, device).await;
+            }
+            if evicted {
+                // A wait costs a whole grace period, so make it count: bring back the reserve too.
+                self.top_up_reserve(exclude_uri, device, initial_offset).await;
+            }
+            // Space freed by another writer since the last try needs no wait.
+            self.drain_quarantine();
+            match self.try_allocate(device, aligned_len, initial_offset) {
+                Ok(off) => return Ok((off, waited)),
+                Err(e) => *last_err = e,
             }
 
             let expiry = match self.next_quarantine_expiry_on(device) {
@@ -1291,57 +1353,77 @@ impl MetadataStore {
         capacity / 100 * percent
     }
 
-    /// Bytes on `device` that can be allocated now: free extents plus the untouched space past the
-    /// allocation frontier.
-    fn free_bytes_on(&self, device: &str, initial_offset: u64) -> u64 {
-        let pools = self.inner.free_pools.lock().unwrap();
-        let Some(pool) = pools.get(device) else {
-            return 0;
-        };
-        let in_extents: u64 = pool.free_extents.iter().map(|(_, len)| *len).sum();
-        let frontier = self
-            .inner
-            .local_alloc
-            .lock()
-            .unwrap()
-            .get(device)
-            .copied()
-            .unwrap_or(initial_offset);
-        let frontier = Self::align_up_4k(frontier.max(initial_offset));
-        in_extents + pool.capacity_bytes.saturating_sub(frontier)
-    }
-
-    /// Evicts least recently used objects from `device` until its free and quarantined space covers
-    /// the reserve. Never waits: evicted space becomes reusable after the grace period.
+    /// Keeps the reserve on `device`: free or quarantined space, counted only in contiguous runs
+    /// that can hold a whole chunk (`allocation_unit`), of at least `reclaim_reserve_percent`. When
+    /// short, it evicts the coldest chunk-sized runs (up to `MAX_LOOKAHEAD_CHUNKS` per call). Never
+    /// waits: evicted space becomes reusable after the grace period. Counting bytes alone is not
+    /// enough: scattered holes smaller than a chunk look like a full reserve and serve no chunk.
     async fn top_up_reserve(&self, exclude_uri: Option<&str>, device: &str, initial_offset: u64) {
         let reserve = self.reserve_bytes(device);
         if reserve == 0 {
             return;
         }
-        for _ in 0..MAX_PRESSURE_EVICTIONS {
-            if self.free_bytes_on(device, initial_offset) + self.quarantined_bytes_on(device) >= reserve {
-                return;
-            }
-            if self
-                .evict_least_recent_for_pressure(exclude_uri, device)
-                .await
-                .is_none()
-            {
-                return;
-            }
+        let unit = self.inner.allocation_unit.load(Ordering::Relaxed);
+        let usable = self.usable_bytes_on(device, initial_offset, unit);
+        if usable >= reserve {
+            return;
+        }
+        let missing = ((reserve - usable).div_ceil(unit) as usize).min(MAX_LOOKAHEAD_CHUNKS);
+        let deadline = Instant::now() + self.reclaim_grace() + PRESSURE_WAIT_MARGIN;
+        let lengths = vec![unit; missing];
+        let Some(victims) = self.plan_space(exclude_uri, device, &lengths, initial_offset, deadline, true) else {
+            return;
+        };
+        for (uri, generation) in &victims {
+            self.evict_for_pressure(uri, *generation, device).await;
         }
     }
 
-    /// Bytes on `device` waiting in the reclaim quarantine.
-    fn quarantined_bytes_on(&self, device: &str) -> u64 {
-        self.inner
-            .quarantine
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|e| e.device == device)
-            .map(|e| e.length)
-            .sum()
+    /// Free and quarantined space on `device` in contiguous runs, counting only whole `unit`s of
+    /// each run.
+    fn usable_bytes_on(&self, device: &str, initial_offset: u64, unit: u64) -> u64 {
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        {
+            let pools = self.inner.free_pools.lock().unwrap();
+            let Some(pool) = pools.get(device) else {
+                return 0;
+            };
+            runs.extend(pool.free_extents.iter().map(|&(o, l)| (o, o + l)));
+            let frontier = self
+                .inner
+                .local_alloc
+                .lock()
+                .unwrap()
+                .get(device)
+                .copied()
+                .unwrap_or(initial_offset);
+            let frontier = Self::align_up_4k(frontier.max(initial_offset));
+            if frontier < pool.capacity_bytes {
+                runs.push((frontier, pool.capacity_bytes));
+            }
+        }
+        for e in self.inner.quarantine.lock().unwrap().iter() {
+            if e.device == device {
+                runs.push((e.offset, e.offset + e.length));
+            }
+        }
+        runs.sort_unstable();
+        let mut usable = 0;
+        let mut current: Option<(u64, u64)> = None;
+        for (s, e) in runs {
+            current = match current {
+                Some((cs, ce)) if s <= ce => Some((cs, ce.max(e))),
+                Some((cs, ce)) => {
+                    usable += (ce - cs) / unit * unit;
+                    Some((s, e))
+                }
+                None => Some((s, e)),
+            };
+        }
+        if let Some((cs, ce)) = current {
+            usable += (ce - cs) / unit * unit;
+        }
+        usable
     }
 
     /// When the oldest quarantined extent on `device` becomes reusable.
@@ -1357,63 +1439,230 @@ impl MetadataStore {
             .min()
     }
 
-    /// Evicts the least recently used clean, unpinned object with data on `device` (by last lookup,
-    /// or creation time if it hasn't been looked up since the daemon started) and quarantines its
-    /// extents. Returns `None` when no such object exists, and `Some(false)` when the chosen object
-    /// changed before it could be removed.
-    async fn evict_least_recent_for_pressure(&self, exclude_uri: Option<&str>, device: &str) -> Option<bool> {
-        let (uri, generation) = {
+    /// Whether pressure on `device` may evict this object: clean, unpinned, not the object being
+    /// written, and with data on `device`.
+    fn evictable_for_pressure(uri: &str, m: &StoredMetadata, exclude_uri: Option<&str>, device: &str) -> bool {
+        Some(uri) != exclude_uri
+            && !m.pinned
+            && !m.is_dirty()
+            && m.chunk_layout
+                .iter()
+                .any(|c| c.tier != StorageTier::Ram && c.device == device)
+    }
+
+    /// When the object was last looked up, in ms, or when it was created if it hasn't been looked
+    /// up since the daemon started.
+    fn last_used(last_access: &HashMap<String, i64>, uri: &str, m: &StoredMetadata) -> i64 {
+        last_access
+            .get(uri)
+            .copied()
+            .unwrap_or(m.created_at.saturating_mul(1000))
+    }
+
+    /// Plans space for `lengths` (aligned): the request first, then the object's later chunks on
+    /// this device. Returns the objects to evict, or `None` when no run for the request can be
+    /// ready by `deadline`. Later chunks are planned best effort: a wait costs a whole grace period,
+    /// so space they will need is evicted in the same wait rather than one grace period each.
+    ///
+    /// Each length gets one contiguous run of the device, made of free space, quarantined extents
+    /// that come back by `deadline`, and blocks of objects that pressure may evict. Anything else,
+    /// such as pinned or dirty objects or blocks staged for a write in progress, ends a run. The
+    /// cost of a run is the most recent use of any object in it, so the coldest run is chosen: no
+    /// hot object goes while a colder run exists, and a run with nothing to evict always wins.
+    /// Blocks are allocated in one piece, so freeing enough bytes is not enough: two separate
+    /// 2 MiB holes can't hold a 4 MiB chunk.
+    fn plan_contiguous_space(
+        &self,
+        exclude_uri: Option<&str>,
+        device: &str,
+        lengths: &[u64],
+        initial_offset: u64,
+        deadline: Instant,
+    ) -> Option<Vec<(String, u64)>> {
+        self.plan_space(exclude_uri, device, lengths, initial_offset, deadline, false)
+    }
+
+    /// `plan_contiguous_space`; with `only_evicting`, runs that need no eviction are not counted
+    /// (the reserve top-up, which has already counted them).
+    fn plan_space(
+        &self,
+        exclude_uri: Option<&str>,
+        device: &str,
+        lengths: &[u64],
+        initial_offset: u64,
+        deadline: Instant,
+        only_evicting: bool,
+    ) -> Option<Vec<(String, u64)>> {
+        let base = Self::align_up_4k(initial_offset);
+        let mut segs: Vec<(u64, u64, RunPart)> = Vec::new();
+        {
+            let pools = self.inner.free_pools.lock().unwrap();
+            let pool = pools.get(device)?;
+            if pool.capacity_bytes == 0 {
+                return None;
+            }
+            for &(off, len) in &pool.free_extents {
+                segs.push((off, off + len, RunPart::Free));
+            }
+            let frontier = self
+                .inner
+                .local_alloc
+                .lock()
+                .unwrap()
+                .get(device)
+                .copied()
+                .unwrap_or(initial_offset);
+            let frontier = Self::align_up_4k(frontier.max(initial_offset));
+            if frontier < pool.capacity_bytes {
+                segs.push((frontier, pool.capacity_bytes, RunPart::Free));
+            }
+        }
+        let grace = self.reclaim_grace();
+        for e in self.inner.quarantine.lock().unwrap().iter() {
+            if e.device == device && e.released_at + grace <= deadline {
+                segs.push((e.offset, e.offset + e.length, RunPart::Back(e.released_at + grace)));
+            }
+        }
+        // Evicted now, an object's blocks come back one grace period from now.
+        let back_at = Instant::now() + grace;
+        let mut objects: Vec<(String, u64, i64)> = Vec::new();
+        if back_at <= deadline {
             let mirror = self.inner.entries_mirror.lock().unwrap();
             let last_access = self.inner.last_access.lock().unwrap();
-            mirror
-                .iter()
-                .filter(|(uri, m)| {
-                    Some(uri.as_str()) != exclude_uri
-                        && !m.pinned
-                        && !m.is_dirty()
-                        && m.chunk_layout
-                            .iter()
-                            .any(|c| c.tier != StorageTier::Ram && c.device == device)
-                })
-                .min_by_key(|(uri, m)| {
-                    let used = last_access
-                        .get(uri.as_str())
-                        .copied()
-                        .unwrap_or(m.created_at.saturating_mul(1000));
-                    (used, m.generation)
-                })
-                .map(|(uri, m)| (uri.clone(), m.generation))?
-        };
+            for (uri, m) in mirror.iter() {
+                if !Self::evictable_for_pressure(uri, m, exclude_uri, device) {
+                    continue;
+                }
+                let idx = objects.len();
+                objects.push((uri.clone(), m.generation, Self::last_used(&last_access, uri, m)));
+                for c in m
+                    .chunk_layout
+                    .iter()
+                    .filter(|c| c.tier != StorageTier::Ram && c.device == device)
+                {
+                    let end = c.offset + Self::align_up_4k(c.length.max(4096));
+                    segs.push((c.offset, end, RunPart::Object(idx)));
+                }
+            }
+        }
+        segs.sort_unstable_by_key(|s| s.0);
+
+        let mut chosen = vec![false; objects.len()];
+        let mut victims = Vec::new();
+        for (n, &len) in lengths.iter().enumerate() {
+            let Some((first, last, start)) = Self::best_run(&segs, &objects, base, len, only_evicting) else {
+                if n == 0 {
+                    return None;
+                }
+                continue;
+            };
+            for (_, _, part) in &segs[first..=last] {
+                if let RunPart::Object(i) = *part {
+                    if !chosen[i] {
+                        chosen[i] = true;
+                        victims.push((objects[i].0.clone(), objects[i].1));
+                    }
+                }
+            }
+            // The run's objects go as a whole, so their other blocks come back too; the run itself
+            // is taken.
+            let end = start + len;
+            let mut rest = Vec::with_capacity(segs.len());
+            for (s, e, part) in segs.drain(..) {
+                let part = match part {
+                    RunPart::Object(i) if chosen[i] => RunPart::Back(back_at),
+                    p => p,
+                };
+                if e <= start || s >= end {
+                    rest.push((s, e, part));
+                    continue;
+                }
+                if s < start {
+                    rest.push((s, start, part));
+                }
+                if e > end {
+                    rest.push((end, e, part));
+                }
+            }
+            segs = rest;
+        }
+        Some(victims)
+    }
+
+    /// The best run in `segs` (sorted by offset) for `len` bytes starting at or after `base`:
+    /// returns its first and last segment and its start offset.
+    fn best_run(
+        segs: &[(u64, u64, RunPart)],
+        objects: &[(String, u64, i64)],
+        base: u64,
+        len: u64,
+        only_evicting: bool,
+    ) -> Option<(usize, usize, u64)> {
+        // (cost, ready_at, first segment, last segment, start)
+        let mut best: Option<(i64, Instant, usize, usize, u64)> = None;
+        let now = Instant::now();
+        for i in 0..segs.len() {
+            let start = Self::align_up_4k(segs[i].0.max(base));
+            let mut reach = start;
+            let mut cost = i64::MIN;
+            let mut ready = now;
+            for (j, (s_off, s_end, part)) in segs.iter().enumerate().skip(i) {
+                if *s_off > reach {
+                    break; // a gap: something that can't be evicted lies between
+                }
+                reach = reach.max(*s_end);
+                match *part {
+                    RunPart::Free => {}
+                    RunPart::Back(at) => ready = ready.max(at),
+                    RunPart::Object(idx) => cost = cost.max(objects[idx].2),
+                }
+                if reach >= start + len {
+                    if only_evicting && cost == i64::MIN {
+                        break;
+                    }
+                    if best.as_ref().is_none_or(|b| (cost, ready) < (b.0, b.1)) {
+                        best = Some((cost, ready, i, j, start));
+                    }
+                    break;
+                }
+            }
+        }
+        best.map(|(_, _, first, last, start)| (first, last, start))
+    }
+
+    /// Evicts one object chosen for pressure on `device` and quarantines its extents. Returns false
+    /// when it changed or went away since it was chosen.
+    async fn evict_for_pressure(&self, uri: &str, generation: u64, device: &str) -> bool {
         let removed = {
             let mut mirror = self.inner.entries_mirror.lock().unwrap();
-            match mirror.get(&uri) {
-                Some(m) if m.generation == generation => mirror.remove(&uri),
+            match mirror.get(uri) {
+                Some(m) if m.generation == generation => mirror.remove(uri),
                 _ => None,
             }
         };
         let meta = match removed {
             Some(meta) => meta,
-            None => return Some(false),
+            None => return false,
         };
         info!(
-            "Space on '{}': evicting least recently used '{}' ({:.2} MiB)",
+            "Space on '{}': evicting '{}' ({:.2} MiB)",
             device,
             uri,
             meta.object_size as f64 / (1024.0 * 1024.0)
         );
-        self.cache.invalidate(&uri).await;
-        self.forget_access(&uri);
+        self.cache.invalidate(uri).await;
+        self.forget_access(uri);
         if let Some(ref m) = self.inner.metrics {
             m.evictions_total.fetch_add(1, Ordering::Relaxed);
             m.evicted_bytes_total.fetch_add(meta.object_size, Ordering::Relaxed);
         }
-        Self::account_removal_inner(&self.inner, "space", &uri, &meta);
+        Self::account_removal_inner(&self.inner, "space", uri, &meta);
         // A reader may have resolved this layout just before the eviction, so its extents serve
         // the grace period like any other freed extent.
         self.quarantine_chunks(&meta.chunk_layout);
         self.update_metrics_counters();
         self.mark_dirty();
-        Some(true)
+        true
     }
 
     /// Atomically persists the metadata manifest and allocation pointers to disk
@@ -2202,10 +2451,10 @@ mod tests {
         assert!(!metrics.allocation_failures.lock().unwrap().contains_key("/dev/w0"));
     }
 
-    /// When even the space that frees up within the grace period can't fit the request, the
-    /// allocation fails after at most about one grace period instead of reusing it early or hanging.
+    /// When no contiguous run can fit the request, even after evicting everything evictable, the
+    /// allocation fails at once: it neither evicts objects that can't help nor waits for nothing.
     #[tokio::test]
-    async fn test_capacity_pressure_gives_up_after_one_grace_period() {
+    async fn test_capacity_pressure_fails_at_once_when_nothing_fits() {
         let metrics = Arc::new(MetricsState::default());
         let store = MetadataStore::new(100 * 1024 * 1024, Some(metrics.clone()), None);
         let grace = Duration::from_millis(300);
@@ -2236,7 +2485,7 @@ mod tests {
             .await
             .unwrap();
 
-        // 8 MiB can't fit next to the pinned object, even after old.bin's 4 MiB comes back.
+        // 8 MiB can't fit next to the pinned object, even if old.bin's 4 MiB came back.
         let started = Instant::now();
         let err = store
             .allocate_chunk_offset_for(Some("hypercache://big.bin"), "/dev/g0", 2 * 4194304, 4096)
@@ -2244,19 +2493,33 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("capacity exhausted"));
         let took = started.elapsed();
-        assert!(
-            took >= grace,
-            "gave up after {:?}, before waiting for the quarantine",
-            took
-        );
-        assert!(took < grace * 3, "waited {:?}, far past the grace period", took);
+        assert!(took < grace, "waited {:?} although nothing could fit", took);
         assert!(store.get_layout("hypercache://pinned.bin").await.unwrap().is_some());
+        assert!(
+            store.get_layout("hypercache://old.bin").await.unwrap().is_some(),
+            "evicted an object that could not make room"
+        );
         assert_eq!(metrics.allocation_failures.lock().unwrap()["/dev/g0"], 1);
-        assert_eq!(metrics.allocation_waits.lock().unwrap()["/dev/g0"].0, 1);
-        // An allocation that fits at once is neither a wait nor a failure
-        metrics.allocation_waits.lock().unwrap().clear();
-        store.allocate_chunk_offset("/dev/g0", 4096, 4096).await.unwrap();
         assert!(metrics.allocation_waits.lock().unwrap().is_empty());
+
+        // Quarantined space that can't fit the request either: still no wait.
+        store.evict_entry("hypercache://old.bin").await.unwrap();
+        let started = Instant::now();
+        assert!(store
+            .allocate_chunk_offset_for(Some("hypercache://big.bin"), "/dev/g0", 2 * 4194304, 4096)
+            .await
+            .is_err());
+        assert!(started.elapsed() < grace);
+        assert_eq!(metrics.allocation_failures.lock().unwrap()["/dev/g0"], 2);
+        // A request that the quarantined space fits waits for it, at most about one grace period.
+        let started = Instant::now();
+        assert_eq!(
+            store.allocate_chunk_offset("/dev/g0", 4194304, 4096).await.unwrap(),
+            off1
+        );
+        let took = started.elapsed();
+        assert!(took < grace * 3, "waited {:?}, far past the grace period", took);
+        assert_eq!(metrics.allocation_waits.lock().unwrap()["/dev/g0"].0, 1);
     }
 
     #[tokio::test]
@@ -2358,6 +2621,211 @@ mod tests {
         assert_eq!(off, off_new);
         assert!(store.get_layout("hypercache://idle-new.bin").await.unwrap().is_none());
         assert!(store.get_layout("hypercache://busy-old.bin").await.unwrap().is_some());
+    }
+
+    /// Under pressure the evicted space must be one contiguous run that fits the request. Evicting
+    /// the two least recently used objects here would leave two separate 2 MiB holes, and a 4 MiB
+    /// chunk fits in neither, so the allocation would fail with space it had just freed.
+    #[tokio::test]
+    async fn test_capacity_pressure_evicts_contiguous_space() {
+        let metrics = Arc::new(MetricsState::default());
+        let store = MetadataStore::new(100 * 1024 * 1024, Some(metrics.clone()), None);
+        let grace = Duration::from_millis(300);
+        store.set_reclaim_grace(grace);
+        let mib = 1024 * 1024;
+        store
+            .register_device_capacities(&[test_device("/dev/f0", 4096 + 4 * 2 * mib)])
+            .await;
+        let mut offs = Vec::new();
+        for name in ["a", "b", "c", "d"] {
+            let off = store.allocate_chunk_offset("/dev/f0", 2 * mib, 4096).await.unwrap();
+            store
+                .save_layout(
+                    &format!("hypercache://{name}.bin"),
+                    2 * mib,
+                    2 * mib as usize,
+                    vec![nvme("/dev/f0", off, 2 * mib)],
+                )
+                .await
+                .unwrap();
+            offs.push(off);
+        }
+        // Used longest ago first: a, c, b, d. So a and c are the two least recently used, and
+        // they are not next to each other.
+        for name in ["a", "c", "b", "d"] {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            assert!(store
+                .get_layout(&format!("hypercache://{name}.bin"))
+                .await
+                .unwrap()
+                .is_some());
+        }
+
+        let off = store
+            .allocate_chunk_offset_for(Some("hypercache://big.bin"), "/dev/f0", 4 * mib, 4096)
+            .await
+            .unwrap();
+        // a and b are next to each other, and b was used longer ago than d, so that run is the
+        // coldest one that fits. c and d stay.
+        assert_eq!(off, offs[0]);
+        assert!(store.get_layout("hypercache://a.bin").await.unwrap().is_none());
+        assert!(store.get_layout("hypercache://b.bin").await.unwrap().is_none());
+        assert!(store.get_layout("hypercache://c.bin").await.unwrap().is_some());
+        assert!(store.get_layout("hypercache://d.bin").await.unwrap().is_some());
+        assert!(!metrics.allocation_failures.lock().unwrap().contains_key("/dev/f0"));
+    }
+
+    /// A write that has to wait also makes room for the object's later chunks in the same wait, so
+    /// the next chunk finds its space ready instead of waiting a second grace period.
+    #[tokio::test]
+    async fn test_capacity_pressure_makes_room_for_upcoming_chunks() {
+        let metrics = Arc::new(MetricsState::default());
+        let store = MetadataStore::new(100 * 1024 * 1024, Some(metrics.clone()), None);
+        let grace = Duration::from_millis(300);
+        store.set_reclaim_grace(grace);
+        let mib = 1024 * 1024;
+        store
+            .register_device_capacities(&[test_device("/dev/u0", 4096 + 4 * 2 * mib)])
+            .await;
+        for name in ["a", "b", "c", "d"] {
+            let off = store.allocate_chunk_offset("/dev/u0", 2 * mib, 4096).await.unwrap();
+            store
+                .save_layout(
+                    &format!("hypercache://{name}.bin"),
+                    2 * mib,
+                    2 * mib as usize,
+                    vec![nvme("/dev/u0", off, 2 * mib)],
+                )
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // Three 2 MiB chunks of one object: the first waits, and its wait covers the other two.
+        let started = Instant::now();
+        let upcoming = [2 * mib, 2 * mib];
+        let first = store
+            .allocate_chunk_offset_ahead(Some("hypercache://big.bin"), "/dev/u0", 2 * mib, &upcoming, 4096)
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= grace);
+        let mut offs = vec![first];
+        for rest in [&upcoming[1..], &[][..]] {
+            let t = Instant::now();
+            offs.push(
+                store
+                    .allocate_chunk_offset_ahead(Some("hypercache://big.bin"), "/dev/u0", 2 * mib, rest, 4096)
+                    .await
+                    .unwrap(),
+            );
+            assert!(t.elapsed() < grace / 2, "a later chunk waited {:?}", t.elapsed());
+        }
+        offs.sort_unstable();
+        offs.dedup();
+        assert_eq!(offs.len(), 3);
+        assert_eq!(metrics.allocation_waits.lock().unwrap()["/dev/u0"].0, 1);
+        // The three oldest went; the newest object stays.
+        for name in ["a", "b", "c"] {
+            assert!(store
+                .get_layout(&format!("hypercache://{name}.bin"))
+                .await
+                .unwrap()
+                .is_none());
+        }
+        assert!(store.get_layout("hypercache://d.bin").await.unwrap().is_some());
+    }
+
+    /// The reserve counts only space a whole chunk fits in. Holes smaller than a chunk add up to
+    /// the reserve in bytes but serve no chunk, so the top-up evicts to make chunk-sized runs, next
+    /// to the holes where it can.
+    #[tokio::test]
+    async fn test_reserve_counts_only_chunk_sized_runs() {
+        let store = MetadataStore::new(100 * 1024 * 1024, None, None);
+        store.set_reclaim_grace(Duration::from_secs(60));
+        let mib = 1024 * 1024;
+        store.set_allocation_unit(4 * mib);
+        store
+            .register_device_capacities(&[test_device("/dev/z0", 4096 + 16 * mib)])
+            .await;
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        for name in names {
+            let off = store.allocate_chunk_offset("/dev/z0", 2 * mib, 4096).await.unwrap();
+            store
+                .save_layout(
+                    &format!("hypercache://{name}.bin"),
+                    2 * mib,
+                    2 * mib as usize,
+                    vec![nvme("/dev/z0", off, 2 * mib)],
+                )
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        // Every other object goes: 6 MiB in three separate 2 MiB holes, more than the 20% reserve
+        // (3.2 MiB) in bytes, but not one run a 4 MiB chunk fits in.
+        for name in ["b", "d", "f"] {
+            store.evict_entry(&format!("hypercache://{name}.bin")).await.unwrap();
+        }
+        store.set_reclaim_reserve_percent(20);
+        let unit = 4 * mib;
+        assert!(store.usable_bytes_on("/dev/z0", 4096, unit) < store.reserve_bytes("/dev/z0"));
+
+        store.top_up_reserve(None, "/dev/z0", 4096).await;
+        assert!(store.usable_bytes_on("/dev/z0", 4096, unit) >= store.reserve_bytes("/dev/z0"));
+        // One object next to a hole was enough: the coldest one, a.
+        assert!(store.get_layout("hypercache://a.bin").await.unwrap().is_none());
+        for name in ["c", "e", "g", "h"] {
+            assert!(
+                store
+                    .get_layout(&format!("hypercache://{name}.bin"))
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "{name}"
+            );
+        }
+    }
+
+    /// A run that is already coming back from the quarantine wins over evicting anything, even
+    /// colder objects: they would only come back later.
+    #[tokio::test]
+    async fn test_capacity_pressure_prefers_quarantined_run_over_eviction() {
+        let store = MetadataStore::new(100 * 1024 * 1024, None, None);
+        store.set_reclaim_grace(Duration::from_millis(300));
+        let mib = 1024 * 1024;
+        store
+            .register_device_capacities(&[test_device("/dev/h0", 4096 + 4 * 2 * mib)])
+            .await;
+        let mut offs = Vec::new();
+        for name in ["a", "b", "c", "d"] {
+            let off = store.allocate_chunk_offset("/dev/h0", 2 * mib, 4096).await.unwrap();
+            store
+                .save_layout(
+                    &format!("hypercache://{name}.bin"),
+                    2 * mib,
+                    2 * mib as usize,
+                    vec![nvme("/dev/h0", off, 2 * mib)],
+                )
+                .await
+                .unwrap();
+            offs.push(off);
+        }
+        // b and c are used most recently, then removed: their blocks sit next to each other in
+        // the quarantine, while a and d are the coldest objects on the device.
+        for name in ["b", "c"] {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            store.get_layout(&format!("hypercache://{name}.bin")).await.unwrap();
+        }
+        store.evict_entry("hypercache://b.bin").await.unwrap();
+        store.evict_entry("hypercache://c.bin").await.unwrap();
+
+        let off = store
+            .allocate_chunk_offset_for(Some("hypercache://big.bin"), "/dev/h0", 4 * mib, 4096)
+            .await
+            .unwrap();
+        assert_eq!(off, offs[1]);
+        assert!(store.get_layout("hypercache://a.bin").await.unwrap().is_some());
+        assert!(store.get_layout("hypercache://d.bin").await.unwrap().is_some());
     }
 
     /// With a reserve, space is evicted ahead of need, so the write that fills the device returns

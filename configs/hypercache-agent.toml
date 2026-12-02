@@ -125,13 +125,14 @@ nfs_read_buffer_bytes = 4194304 # 4 MiB
 
 # Freed blocks are held for this many seconds before reuse, so a reader that resolved a layout
 # just before an eviction or re-ingest never reads another object's bytes. This also applies when a
-# drive is full: a write evicts the least recently used clean objects, waits up to this long for
-# their space, then fails.
+# drive is full: a write evicts the clean, unpinned objects in the least recently used contiguous
+# stretch of the drive that fits it, waits up to this long for that space, then fails.
 reclaim_grace_secs = 30
 
-# Percent of each NVMe drive kept free ahead of need (0 = off, at most 50). When free space drops
-# below it, the least recently used clean, unpinned objects are evicted early, so their blocks have
-# finished the grace period before a write needs them and writes to a full drive rarely wait.
+# Percent of each NVMe drive kept free ahead of need (0 = off, at most 50), counting only space in
+# runs a whole chunk fits in. When it drops below that, the least recently used clean, unpinned
+# objects are evicted early, so their blocks have finished the grace period before a write needs
+# them and writes to a full drive rarely wait.
 reclaim_reserve_percent = 5
 
 # A staged write (a checkpoint written with stage_write or append_write) that is not committed within
